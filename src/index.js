@@ -824,6 +824,7 @@ async function loadInner(){
   const shown = mode === "current" && !chronoActive ? data.cases.filter(c => c.curCust > 0) : data.cases;
   const cases = [...shown].sort((a,b)=> mode === "scheduled" ? (parseCityTime(a.outTime)-parseCityTime(b.outTime)) : (changedAt(b)-changedAt(a) || b.curCust-a.curCust));
   layer.clearLayers(); shapes.clear();
+  if (!chronoActive && !map.hasLayer(layer)) layer.addTo(map);
   const list = document.getElementById("list");
   const savedScroll = list.scrollTop;
   list.innerHTML = cases.length ? "" : '<div class="empty">' + (mode === "scheduled" ? "No scheduled outages." : "No outages right now. 🎉") + '</div>';
@@ -979,6 +980,9 @@ document.getElementById("reset-toast").onclick = () => fitToOutages();
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   mode = b.dataset.mode; fittedOnce = false;
   stopPlayback(); exitChrono(false);
+  syncReportVisibility();
+  if (map.hasLayer(provinceLayer)) map.removeLayer(provinceLayer);
+  if (map.hasLayer(layer)) map.removeLayer(layer);
   document.getElementById("addr-result").hidden = true;
   document.querySelectorAll("[data-mode]").forEach(x=>x.setAttribute("aria-pressed", x===b));
   load(); loadProvince().catch(()=>{});
@@ -995,20 +999,37 @@ document.getElementById("addr-form").onsubmit = async (e) => {
     if (!hits.length){ checkedPoint = null; document.getElementById("report-btn").hidden = true; out.textContent = "Address not found."; return; }
     const lat = +hits[0].lat, lng = +hits[0].lon;
     if (!provinceData) await loadProvince().catch(()=>{});
-    checkedPoint = { lat, lng }; document.getElementById("report-btn").hidden = false;
+    checkedPoint = { lat, lng }; syncReportVisibility();
     document.getElementById("report-note").textContent = "Reporting for: " + q;
     if (window._meMarker) map.removeLayer(window._meMarker);
     window._meMarker = L.marker([lat,lng]).addTo(map).bindPopup(esc(hits[0].display_name)).openPopup();
     map.setView([lat,lng], 15);
     const inside = (lastCases||[]).filter(c => inCase(lat,lng,c));
-    const spIn = provinceData ? provinceData.outages.filter(o => !/restored/i.test(o.latest) && o.polygons.some(p=>pointInPolygon(lat,lng,p))) : [];
+    const spIn = provinceData ? provinceData.outages.filter(o => !/restored/i.test(o.latest) &&
+      (mode === "scheduled" ? /^planned$/i.test(o.planned) : !/^planned$/i.test(o.planned)) &&
+      o.polygons.some(p=>pointInPolygon(lat,lng,p))) : [];
     out.innerHTML = inside.length
-      ? "<b>" + esc(q) + "</b> is inside an outage area (" + inside[0].curCust.toLocaleString() + " homes still out)."
-      : spIn.length ? "<b>" + esc(q) + "</b> is in a SaskPower outage area: " + esc(spIn[0].region) + "."
-      : "<b>" + esc(q) + "</b> is not inside any outage area shown.";
+      ? mode === "scheduled"
+        ? "<b>" + esc(q) + "</b> is inside a planned outage area (" + inside[0].initCust.toLocaleString() + " homes, starts " + fmtTime(inside[0].outTime) + ")."
+        : "<b>" + esc(q) + "</b> is inside an outage area (" + inside[0].curCust.toLocaleString() + " homes still out)."
+      : spIn.length ? "<b>" + esc(q) + "</b> is in a SaskPower " + (mode === "scheduled" ? "planned " : "") + "outage area: " + esc(spIn[0].region) + "."
+      : "<b>" + esc(q) + "</b> is not inside any " + (mode === "scheduled" ? "planned " : "") + "outage area shown.";
   } catch { out.textContent = "Address lookup failed."; }
 };
-let reportLayer = L.layerGroup().addTo(map);
+let reportLayer = L.layerGroup();
+// Personal reports are CURRENT power state: they belong only in the live
+// Current view. Hidden in Scheduled (future planned work) and in the
+// chronological view (a report stamped "now" would lie about the past).
+// The Report button follows the same rule, or a report filed from
+// Scheduled would thank the user for a dot they cannot see.
+function syncReportVisibility(){
+  const show = mode === "current" && !chronoActive;
+  if (show && !map.hasLayer(reportLayer)) reportLayer.addTo(map);
+  if (!show && map.hasLayer(reportLayer)) map.removeLayer(reportLayer);
+  const btn = document.getElementById("report-btn");
+  if (btn) btn.hidden = !(show && checkedPoint);
+  if (!show) document.querySelectorAll(".menu").forEach(m => m.hidden = true);
+}
 let lastReports = [];
 async function loadReports(){
   try {
@@ -1026,6 +1047,7 @@ async function loadReports(){
         .bindPopup("<b>" + label + "</b> — reported " + Math.round(ageH*60) + " min ago")
         .addTo(reportLayer);
     }
+    syncReportVisibility();
   } catch {}
 }
 let checkedPoint = null;
@@ -1256,7 +1278,7 @@ function enterChrono(){
   if (!was) load(); // drawer gains restored cards so every event can scroll
   if (map.hasLayer(layer)) map.removeLayer(layer);
   if (map.hasLayer(provinceLayer)) map.removeLayer(provinceLayer);
-  if (typeof reportLayer !== "undefined" && map.hasLayer(reportLayer)) map.removeLayer(reportLayer);
+  syncReportVisibility();
   if (!map.hasLayer(chronoLayer)) chronoLayer.addTo(map);
   ensureHistory();
   renderChrono();
@@ -1269,8 +1291,8 @@ function exitChrono(reload = true){
   chronoLayer.clearLayers();
   if (map.hasLayer(chronoLayer)) map.removeLayer(chronoLayer);
   if (!map.hasLayer(layer)) layer.addTo(map);
-  if (provinceData && !map.hasLayer(provinceLayer)) provinceLayer.addTo(map);
-  if (typeof reportLayer !== "undefined" && !map.hasLayer(reportLayer)) reportLayer.addTo(map);
+  if (provinceData && provinceLoadedMode === mode && !map.hasLayer(provinceLayer)) provinceLayer.addTo(map);
+  syncReportVisibility();
 }
 // Drawer follows the playhead: smooth-scroll the list (never the page) to
 // the card for the event at the playhead, unless the user just scrolled
@@ -1388,12 +1410,17 @@ document.getElementById("addr-locate").onclick = () => {
   navigator.geolocation.getCurrentPosition(async (pos) => {
     if (!provinceData) await loadProvince().catch(()=>{});
     const { latitude: lat, longitude: lng } = pos.coords;
-    checkedPoint = { lat, lng }; document.getElementById("report-btn").hidden = false;
+    checkedPoint = { lat, lng }; syncReportVisibility();
     map.flyTo([lat,lng], 16);
     if (window._meMarker) map.removeLayer(window._meMarker); window._meMarker = L.circleMarker([lat,lng], { radius:8, color:"#60a5fa", fillColor:"#60a5fa", fillOpacity:.9 }).addTo(map);
     const inside = (lastCases||[]).filter(c => c.curCust > 0 && inCase(lat,lng,c));
-    const spInside = provinceData ? provinceData.outages.filter(o => !/restored/i.test(o.latest) && o.polygons.some(p => pointInPolygon(lat,lng,p))) : [];
-    const verdict = inside.length ? "⚠️ Power out near you — " + inside[0].curCust.toLocaleString() + " homes still out in your area."
+    const spInside = provinceData ? provinceData.outages.filter(o => !/restored/i.test(o.latest) &&
+      (mode === "scheduled" ? /^planned$/i.test(o.planned) : !/^planned$/i.test(o.planned)) &&
+      o.polygons.some(p => pointInPolygon(lat,lng,p))) : [];
+    const verdict = mode === "scheduled"
+      ? (spInside.length ? "⚠️ SaskPower planned outage area: " + spInside[0].region
+        : "✅ No planned outage shown for this spot.")
+      : inside.length ? "⚠️ Power out near you — " + inside[0].curCust.toLocaleString() + " homes still out in your area."
       : spInside.length ? "⚠️ SaskPower outage area: " + spInside[0].region
       : "✅ Power looks fine here — you are not inside any reported outage area. If your power is out, check your breaker, then tap Report.";
     showToast(verdict);
@@ -1404,7 +1431,7 @@ document.getElementById("addr-locate").onclick = () => {
 };
 map.on("contextmenu", async (e) => {
   const { lat, lng } = e.latlng;
-  checkedPoint = { lat, lng }; document.getElementById("report-btn").hidden = false;
+  checkedPoint = { lat, lng }; syncReportVisibility();
   document.getElementById("report-note").textContent = "Reporting for: dropped pin";
   // A dropped pin must be visible, and re-dropping replaces it (no leak).
   if (window._meMarker) map.removeLayer(window._meMarker);
