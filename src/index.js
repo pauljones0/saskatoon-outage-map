@@ -680,6 +680,65 @@ L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_D
   { attribution:"Esri, HERE, Garmin, OpenStreetMap contributors", maxZoom:16 }).addTo(map);
 L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
   { maxZoom:16 }).addTo(map);
+
+// Every camera move pads for what actually covers the map right now:
+// the Current/Scheduled seg overlapping the top, and on mobile the
+// bottom drawer at its CURRENT height (peek/collapsed/expanded/dragged)
+// plus the playbar sitting above it. Measuring live rects, never a fixed
+// 30dvh guess — an expanded drawer used to swallow the framed outages.
+function cameraPadding(extra = 16){
+  const mr = map.getContainer().getBoundingClientRect();
+  let top = extra, bottom = extra;
+  const seg = document.querySelector(".seg");
+  if (seg){ const r = seg.getBoundingClientRect();
+    if (r.bottom > mr.top && r.top < mr.bottom) top = Math.max(top, r.bottom - mr.top + extra); }
+  const bar = document.getElementById("playbar");
+  const barVisible = bar && !bar.hidden && bar.getBoundingClientRect().height > 0;
+  if (window.innerWidth <= 760){
+    const sheetEl = document.getElementById("sheet");
+    const sr = sheetEl.getBoundingClientRect();
+    bottom = Math.max(bottom, mr.bottom - sr.top + extra);
+    if (barVisible) bottom += 12 + bar.getBoundingClientRect().height;
+  } else if (barVisible){
+    const br = bar.getBoundingClientRect();
+    if (br.top < mr.bottom) bottom = Math.max(bottom, mr.bottom - br.top + extra);
+  }
+  // An expanded drawer + playbar can cover nearly the whole map; keep a
+  // usable visible strip to frame into instead of degenerate padding
+  // Leaflet would zoom out to nothing for.
+  const minVisible = Math.min(120, mr.height * 0.35);
+  bottom = Math.min(bottom, Math.max(extra, mr.height - top - minVisible));
+  return { paddingTopLeft:[extra, Math.round(top)],
+           paddingBottomRight:[extra, Math.round(bottom)] };
+}
+function fitCamera(bounds, opts = {}){
+  map.fitBounds(bounds, { ...opts, ...cameraPadding() });
+}
+function flyCamera(bounds, opts = {}){
+  map.flyToBounds(bounds, { ...opts, ...cameraPadding() });
+}
+// Centre a point in the VISIBLE part of the map (above the drawer /
+// playbar, below the seg), not the geometric centre under the sheet.
+function centerPoint(lat, lng, zoom, fly = true){
+  const p = cameraPadding();
+  const offset = L.point((p.paddingTopLeft[0] - p.paddingBottomRight[0]) / 2,
+                         (p.paddingTopLeft[1] - p.paddingBottomRight[1]) / 2);
+  const centre = map.unproject(map.project([lat,lng], zoom).subtract(offset), zoom);
+  if (fly) map.flyTo(centre, zoom); else map.setView(centre, zoom);
+}
+// Popup autopan (polygon tap, marker tap) must respect the same covered
+// areas, or Leaflet pans the popup in under the drawer.
+map.on("popupopen", (e) => {
+  const p = cameraPadding(12);
+  const mr = map.getContainer().getBoundingClientRect();
+  const popupH = e.popup.getElement() ? e.popup.getElement().offsetHeight : 0;
+  const maxBottom = mr.height - p.paddingTopLeft[1] - popupH - 12;
+  if (p.paddingBottomRight[1] > maxBottom)
+    p.paddingBottomRight[1] = Math.max(12, Math.round(maxBottom));
+  e.popup.options.autoPanPaddingTopLeft = p.paddingTopLeft;
+  e.popup.options.autoPanPaddingBottomRight = p.paddingBottomRight;
+  if (e.popup._adjustPan) e.popup._adjustPan();
+});
 const legend = L.control({ position:"bottomright" });
 const LEGEND_HTML = '<i class="sw-out"></i>Still out<br><i class="sw-back"></i>Restored (timeline only)<br>' +
   '<i class="sw-plan"></i>Planned / scheduled<br>' +
@@ -800,7 +859,7 @@ async function loadProvince(fly){
     }
   }
   if (!chronoActive) provinceLayer.addTo(map);
-  if (fly && bounds.length) map.flyToBounds(bounds, { padding:[20,20] });
+  if (fly && bounds.length) flyCamera(bounds);
   if (fly) showToast(active + " SaskPower areas out across Saskatchewan");
   updateHeaderCounts(); appendProvinceCards(); tryFit();
 }
@@ -888,7 +947,7 @@ async function loadInner(){
       document.querySelectorAll(".card.active").forEach(e=>e.classList.remove("active"));
       card.classList.add("active");
       const s = shapes.get(c.serial);
-      if (s){ if (s.getBounds) map.fitBounds(s.getBounds().pad(0.25), { maxZoom: 16 }); else map.setView(s.getLatLng(),15); s.openPopup(); }
+      if (s){ if (s.getBounds) fitCamera(s.getBounds().pad(0.25), { maxZoom: 16 }); else centerPoint(s.getLatLng().lat, s.getLatLng().lng, 15); s.openPopup(); }
     };
     card.onclick = activate;
     list.appendChild(card);
@@ -926,7 +985,7 @@ function appendProvinceCards(){
       document.querySelectorAll(".card.active").forEach(e=>e.classList.remove("active"));
       card.classList.add("active");
       const pts = o.polygons.flat();
-      if (pts.length) map.fitBounds(L.latLngBounds(pts).pad(0.15), { maxZoom: 13 });
+      if (pts.length) fitCamera(L.latLngBounds(pts).pad(0.15), { maxZoom: 13 });
     };
     list.appendChild(card);
   }
@@ -948,10 +1007,7 @@ function fitToOutages(){
   fitShapeBounds = bounds;
   const b = bounds.reduce((a,x)=>a.extend(x));
   fitBoundsCache = b;
-  const mobile = window.innerWidth <= 760;
-  map.fitBounds(b, { maxZoom: 15,
-    paddingTopLeft: [24, 24],
-    paddingBottomRight: mobile ? [24, Math.round(window.innerHeight * 0.30)] : [24, 24] });
+  fitCamera(b, { maxZoom: 15 });
   positionResetToast();
 }
 let fitBoundsCache = null;
@@ -960,7 +1016,7 @@ function positionResetToast(){
   if (window.innerWidth > 760){ toast.style.bottom = ""; return; }
   const bar = document.getElementById("playbar");
   const sheetH = document.getElementById("sheet").getBoundingClientRect().height;
-  toast.style.bottom = (sheetH + (bar.hidden ? 12 : 64)) + "px";
+  toast.style.bottom = (sheetH + (bar.hidden ? 12 : 24 + bar.getBoundingClientRect().height)) + "px";
 }
 function updateResetToast(){
   const toast = document.getElementById("reset-toast");
@@ -1001,9 +1057,6 @@ document.getElementById("addr-form").onsubmit = async (e) => {
     if (!provinceData) await loadProvince().catch(()=>{});
     checkedPoint = { lat, lng }; syncReportVisibility();
     document.getElementById("report-note").textContent = "Reporting for: " + q;
-    if (window._meMarker) map.removeLayer(window._meMarker);
-    window._meMarker = L.marker([lat,lng]).addTo(map).bindPopup(esc(hits[0].display_name)).openPopup();
-    map.setView([lat,lng], 15);
     const inside = (lastCases||[]).filter(c => inCase(lat,lng,c));
     const spIn = provinceData ? provinceData.outages.filter(o => !/restored/i.test(o.latest) &&
       (mode === "scheduled" ? /^planned$/i.test(o.planned) : !/^planned$/i.test(o.planned)) &&
@@ -1014,6 +1067,10 @@ document.getElementById("addr-form").onsubmit = async (e) => {
         : "<b>" + esc(q) + "</b> is inside an outage area (" + inside[0].curCust.toLocaleString() + " homes still out)."
       : spIn.length ? "<b>" + esc(q) + "</b> is in a SaskPower " + (mode === "scheduled" ? "planned " : "") + "outage area: " + esc(spIn[0].region) + "."
       : "<b>" + esc(q) + "</b> is not inside any " + (mode === "scheduled" ? "planned " : "") + "outage area shown.";
+    if (window._meMarker) map.removeLayer(window._meMarker);
+    window._meMarker = L.marker([lat,lng]).addTo(map).bindPopup(esc(hits[0].display_name));
+    centerPoint(lat, lng, 15);
+    window._meMarker.openPopup();
   } catch { out.textContent = "Address lookup failed."; }
 };
 let reportLayer = L.layerGroup();
@@ -1073,7 +1130,7 @@ async function sendReport(kind, lat, lng){
   out.hidden = false;
   out.textContent = r.ok ? "Thank you! 🙏 Your report is on the map and helps neighbours see what\u2019s really dark. It fades over 6 hours."
     : (d.error || "Report failed.");
-  if (r.ok){ loadReports(); map.flyTo([lat, lng], Math.max(map.getZoom(), 15)); }
+  if (r.ok){ loadReports(); centerPoint(lat, lng, Math.max(map.getZoom(), 15)); }
 }
 document.querySelectorAll("[data-report]").forEach(b => b.onclick = () => {
   const kind = b.dataset.report;
@@ -1119,6 +1176,7 @@ handle.addEventListener("pointermove", (e) => {
   if (Math.abs(dy) > 10) drag.moved = true;
   const list = document.getElementById("list");
   list.style.maxHeight = Math.max(0, Math.min(window.innerHeight-300, drag.startH+dy)) + "px";
+  positionPlaybar();
 });
 handle.addEventListener("pointercancel", () => { drag = null; document.getElementById("list").style.maxHeight = ""; positionPlaybar(); });
 handle.addEventListener("pointerup", () => {
@@ -1411,7 +1469,6 @@ document.getElementById("addr-locate").onclick = () => {
     if (!provinceData) await loadProvince().catch(()=>{});
     const { latitude: lat, longitude: lng } = pos.coords;
     checkedPoint = { lat, lng }; syncReportVisibility();
-    map.flyTo([lat,lng], 16);
     if (window._meMarker) map.removeLayer(window._meMarker); window._meMarker = L.circleMarker([lat,lng], { radius:8, color:"#60a5fa", fillColor:"#60a5fa", fillOpacity:.9 }).addTo(map);
     const inside = (lastCases||[]).filter(c => c.curCust > 0 && inCase(lat,lng,c));
     const spInside = provinceData ? provinceData.outages.filter(o => !/restored/i.test(o.latest) &&
@@ -1426,6 +1483,7 @@ document.getElementById("addr-locate").onclick = () => {
     showToast(verdict);
     out.hidden = false; out.textContent = verdict;
     document.getElementById("report-note").textContent = "Reporting for: your location";
+    centerPoint(lat, lng, 16);
   }, () => { out.textContent = "Location permission denied — enter your address instead."; },
   { enableHighAccuracy:true, timeout:10000 });
 };
