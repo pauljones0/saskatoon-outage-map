@@ -235,7 +235,8 @@ async function geocode(url) {
   const q = (url.searchParams.get("q") || "").trim().slice(0, 200);
   let upstream;
   if (q) {
-    upstream = "https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" +
+    const limit = Math.min(5, Math.max(1, parseInt(url.searchParams.get("limit") || "1", 10) || 1));
+    upstream = "https://nominatim.openstreetmap.org/search?format=json&limit=" + limit + "&q=" +
       encodeURIComponent(q + ", Saskatchewan");
   } else {
     const lat = +url.searchParams.get("lat"), lng = +url.searchParams.get("lng");
@@ -424,7 +425,6 @@ const PAGE = `<!doctype html>
     .seg { max-width:calc(100vw - 76px); overflow-x:auto; scrollbar-width:none; }
     .seg::-webkit-scrollbar { display:none; }
     .seg button { padding:.3rem .55rem; white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
-    .menu { top:236px !important; }
   }
   body { margin:0; font:15px/1.45 system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); display:flex; flex-direction:column; }
   header { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem 1.4rem; padding:.65rem 1rem;
@@ -441,15 +441,33 @@ const PAGE = `<!doctype html>
   .toolbar button { cursor:pointer; }
   .toolbar button[aria-pressed="true"] { background:#2563eb; border-color:#2563eb; color:#fff; }
   .toolbar form { display:flex; gap:.45rem; flex:1 1 260px; }
-  .toolbar input { flex:1; min-width:0; font-size:1rem; padding:.5rem 1rem .5rem 2.6rem; width:100%; box-sizing:border-box; }
+  .toolbar input { flex:1; min-width:0; font-size:1rem; padding:.62rem 1rem .62rem 2.85rem; width:100%; box-sizing:border-box; }
   .addr-wrap { position:relative; flex:1; min-width:0; display:flex; }
   #addr-locate { position:absolute; left:4px; top:50%; transform:translateY(-50%);
-    border:none; background:transparent; color:#60a5fa; padding:.35rem; min-height:0;
-    display:flex; align-items:center; border-radius:999px; }
-  #addr-locate:hover { background:rgba(96,165,250,.15); }
+    width:36px; height:36px; border:none; background:rgba(96,165,250,.16); color:#93c5fd;
+    padding:0; min-height:0; display:flex; align-items:center; justify-content:center;
+    border-radius:999px; cursor:pointer; }
+  #addr-locate:hover { background:rgba(96,165,250,.28); }
+  #addr-locate.busy svg { animation:spin 1s linear infinite; }
+  #addr-clear { position:absolute; right:5.55rem; top:50%; transform:translateY(-50%);
+    width:32px; height:32px; border:none; background:transparent; color:var(--dim);
+    font-size:1rem; padding:0; min-height:0; border-radius:999px; cursor:pointer; }
+  #addr-clear:hover { color:var(--text); background:rgba(255,255,255,.08); }
+  #addr-clear[hidden] { display:none; }
+  #addr::-webkit-search-cancel-button { -webkit-appearance:none; appearance:none; }
+  #addr-suggest { position:absolute; left:0; right:0; top:calc(100% + 6px); z-index:1300;
+    display:flex; flex-direction:column; gap:2px; background:rgba(18,24,34,.97);
+    border:1px solid rgba(255,255,255,.14); border-radius:16px; padding:.35rem;
+    box-shadow:0 16px 44px rgba(0,0,0,.65); }
+  #addr-suggest[hidden] { display:none; }
+  #addr-suggest button { text-align:left; border:none; background:transparent; color:var(--text);
+    border-radius:11px; padding:.6rem .7rem; font-size:.95rem; min-height:44px; cursor:pointer;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #addr-suggest button:hover, #addr-suggest button:focus-visible { background:rgba(96,165,250,.16); }
   #addr-check { position:absolute; right:4px; top:50%; transform:translateY(-50%);
     border:none; background:#2563eb; color:#fff; border-radius:999px; padding:.35rem .9rem; min-height:0; font-weight:600; }
-  .toolbar input { padding-right:5.2rem !important; }
+  .toolbar input { padding-right:7.6rem !important; }
+  #addr-check:disabled { opacity:.65; cursor:wait; }
   .seg { position:absolute; z-index:800; left:12px; top:calc(100% + 10px); display:flex; background:rgba(22,28,38,.78) !important; backdrop-filter:blur(12px); background:#1a212d; border:1px solid #2e3949; border-radius:999px; padding:2px; }
   .seg button { border:none; background:transparent; padding:.3rem .8rem; }
   .seg button[aria-pressed="true"] { background:#2563eb; color:#fff; }
@@ -461,8 +479,11 @@ const PAGE = `<!doctype html>
   .menu[hidden] { display:none; }
   .menu button { text-align:left; border:none; background:transparent; border-radius:10px; padding:.55rem .7rem; }
   .menu button:hover, .menu button[aria-pressed="true"] { background:rgba(255,255,255,.09); }
-  .menu { background:rgba(22,28,38,.82); backdrop-filter:blur(14px) saturate(1.4);
-          border:1px solid rgba(255,255,255,.10); border-radius:16px; padding:.35rem; }
+  .menu { background:rgba(17,23,33,.97); backdrop-filter:blur(14px) saturate(1.4);
+          border:1px solid rgba(255,255,255,.14); border-radius:16px; padding:.35rem;
+          left:auto; right:0; width:min(300px, calc(100vw - 24px)); }
+  .menu .menu-note { order:-1; font-size:.85rem; color:#a7b3c4; padding:.45rem .7rem .3rem; }
+  .menu .menu-note b { color:var(--text); }
   .leaflet-bar { border:none !important; border-radius:12px !important; overflow:hidden;
           box-shadow:0 4px 18px rgba(0,0,0,.5) !important; }
   .leaflet-bar a { background:rgba(22,28,38,.82) !important; color:#e6edf3 !important;
@@ -509,7 +530,7 @@ const PAGE = `<!doctype html>
   .card { cursor:pointer; }
   #toast { position:fixed; left:50%; bottom:calc(30dvh + 76px); transform:translateX(-50%) translateY(20px);
     background:rgba(22,28,38,.92); backdrop-filter:blur(14px); color:var(--text); z-index:1200;
-    border:1px solid rgba(255,255,255,.14); border-radius:999px; padding:.6rem 1.2rem; font-weight:600;
+    border:1px solid rgba(255,255,255,.14); border-radius:16px; padding:.6rem 1rem; font-weight:600;
     opacity:0; pointer-events:none; transition:all .3s ease; white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
   #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
   #playbar { position:absolute; z-index:950; left:12px; right:12px; bottom:calc(30dvh + 14px); z-index:900;
@@ -536,8 +557,17 @@ const PAGE = `<!doctype html>
   #logo-title { cursor:pointer; white-space:nowrap; font-size:clamp(.88rem,4.1vw,1.35rem); }
   .gh-link { display:flex; } #auto svg { display:block; margin:auto; }
   .leaflet-top.leaflet-right { z-index:500; }
-  #addr-result { width:100%; font-size:.88rem; color:var(--dim); }
+  #addr-result { order:2; flex:1 1 180px; min-width:0; font-size:.95rem; color:var(--text);
+    display:flex; align-items:center; gap:.5rem; line-height:1.3; }
+  #addr-result[hidden] { display:none; }
   #addr-result b { color:var(--text); }
+  #addr-result .vdot { flex:0 0 auto; width:10px; height:10px; border-radius:50%; background:var(--dim); }
+  #addr-result.v-out .vdot { background:#f87171; box-shadow:0 0 8px rgba(248,113,113,.8); }
+  #addr-result.v-ok .vdot { background:#4ade80; box-shadow:0 0 8px rgba(74,222,128,.7); }
+  #addr-result.v-warn .vdot { background:#fbbf24; }
+  #addr-result.v-info .vdot { background:#60a5fa; }
+  .menu-wrap { order:3; flex:0 0 auto; }
+  #report-btn { padding:.45rem 1rem; min-height:40px; }
   main { display:grid; grid-template-columns:360px 1fr; flex:1; min-height:0; }
   #list { overflow-y:auto; border-right:1px solid var(--line); }
   #map { height:100%; background:var(--bg); }
@@ -566,7 +596,14 @@ const PAGE = `<!doctype html>
     border-radius:12px; padding:.6rem .85rem; font-size:.83rem; line-height:1.75; color:var(--text);
     box-shadow:0 8px 28px rgba(0,0,0,.5); }
   #legend-panel i { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:.45rem; vertical-align:-1px; }
-  .leaflet-popup-content { font:14px/1.5 system-ui,sans-serif; }
+  .leaflet-popup-content { font:14px/1.45 system-ui,sans-serif; margin:.7rem .9rem; }
+  .leaflet-popup-content-wrapper { background:rgba(18,24,34,.96); color:var(--text);
+    border:1px solid rgba(255,255,255,.14); border-radius:14px; box-shadow:0 12px 36px rgba(0,0,0,.6); }
+  .leaflet-popup-tip { background:rgba(18,24,34,.96); }
+  .leaflet-popup-close-button { color:#a7b3c4 !important; }
+  .me-dot-wrap { background:none; border:none; }
+  .me-dot { display:block; width:18px; height:18px; border-radius:50%;
+    background:#2563eb; border:3px solid #fff; box-shadow:0 2px 10px rgba(0,0,0,.6); }
   @media (max-width:760px) {
     header { padding:.5rem .8rem; gap:.2rem .9rem; }
     header h1 { font-size:1rem; width:100%; }
@@ -576,7 +613,7 @@ const PAGE = `<!doctype html>
     .toolbar form { flex:1 1 100%; min-width:0; } .toolbar form button { flex:0 0 auto; }
     .toolbar button { padding:.4rem .85rem; font-size:.92rem; }
     
-    .menu { position:fixed; left:12px; right:12px; top:178px; min-width:0; }
+    .menu { min-width:0; }
     .menu button { padding:.7rem .9rem; font-size:1rem; }
     main { display:block; position:relative; flex:1; min-height:0; }
     #map { position:absolute; inset:0; height:100%; }
@@ -621,11 +658,13 @@ const PAGE = `<!doctype html>
 <div class="toolbar">
   <form id="addr-form">
     <div class="addr-wrap">
-      <input id="addr" type="search" aria-label="Enter your address" placeholder="Enter your address…" autocomplete="street-address">
+      <input id="addr" type="search" aria-label="Enter your address" placeholder="Enter your address…" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="search">
       <button type="button" id="addr-locate" title="Use my location" aria-label="Use my location">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
       </button>
+      <button type="button" id="addr-clear" hidden aria-label="Clear address" title="Clear">✕</button>
       <button type="submit" id="addr-check">Check</button>
+      <div id="addr-suggest" hidden role="listbox" aria-label="Address suggestions"></div>
     </div>
   </form>
   <div class="seg" role="group" aria-label="Which outages to show">
@@ -634,10 +673,10 @@ const PAGE = `<!doctype html>
     
   </div>
   <div class="menu-wrap">
-    <button id="report-btn" type="button" class="primary" hidden aria-haspopup="menu" aria-expanded="false">⚡ Report</button>
+    <button id="report-btn" type="button" class="primary" hidden aria-haspopup="menu" aria-expanded="false">Report</button>
     <div class="menu" id="report-menu" hidden>
-      <button data-report="out" type="button">⚡ Power is OFF here</button>
-      <button data-report="back" type="button">💡 Power is ON here</button>
+      <button data-report="out" type="button">Power is OFF here</button>
+      <button data-report="back" type="button">Power is ON here</button>
       <div class="menu-note" id="report-note">Uses your location, or the address you checked.</div>
     </div>
   </div>
@@ -724,7 +763,9 @@ function centerPoint(lat, lng, zoom, fly = true){
   const offset = L.point((p.paddingTopLeft[0] - p.paddingBottomRight[0]) / 2,
                          (p.paddingTopLeft[1] - p.paddingBottomRight[1]) / 2);
   const centre = map.unproject(map.project([lat,lng], zoom).subtract(offset), zoom);
-  if (fly) map.flyTo(centre, zoom); else map.setView(centre, zoom);
+  // Big zoom jumps fly through scaled-canvas polygon floods; jump instead.
+  if (fly && Math.abs(map.getZoom() - zoom) <= 2) map.flyTo(centre, zoom, { duration:.6 });
+  else map.setView(centre, zoom);
 }
 // Popup autopan (polygon tap, marker tap) must respect the same covered
 // areas, or Leaflet pans the popup in under the drawer.
@@ -858,6 +899,7 @@ async function loadProvince(fly){
     bounds.push(...poly);
     }
   }
+  provinceLayer.eachLayer(l => l.setStyle && l.setStyle({ fillOpacity: map.getZoom() >= 14 ? .03 : undefined }));
   if (!chronoActive) provinceLayer.addTo(map);
   if (fly && bounds.length) flyCamera(bounds);
   if (fly) showToast(active + " SaskPower areas out across Saskatchewan");
@@ -1039,39 +1081,45 @@ document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   syncReportVisibility();
   if (map.hasLayer(provinceLayer)) map.removeLayer(provinceLayer);
   if (map.hasLayer(layer)) map.removeLayer(layer);
-  document.getElementById("addr-result").hidden = true;
   document.querySelectorAll("[data-mode]").forEach(x=>x.setAttribute("aria-pressed", x===b));
   load(); loadProvince().catch(()=>{});
+  if (checkedPoint) showVerdict(checkedPoint.lat, checkedPoint.lng, checkedLabel || null);
 });
-document.getElementById("addr-form").onsubmit = async (e) => {
+let addrBusy = false;
+async function checkAddress(q, hit){
+  if (addrBusy) return;
+  addrBusy = true;
+  const btn = document.getElementById("addr-check");
+  btn.disabled = true; btn.textContent = "…";
+  hideSuggest();
+  try {
+    let h = hit;
+    if (!h){
+      const r = await fetch("/outages/geocode?q=" + encodeURIComponent(q));
+      const hits = await r.json();
+      h = hits && hits[0];
+    }
+    if (!h){
+      clearChecked(false);
+      setVerdict("warn", "Not found — check the address");
+      return;
+    }
+    const lat = +h.lat, lng = +h.lon;
+    checkedPoint = { lat, lng }; checkedQuery = q; checkedLabel = q;
+    syncReportVisibility();
+    document.getElementById("report-note").innerHTML = "Reporting for <b>" + esc(q) + "</b>";
+    markPoint(lat, lng);
+    await showVerdict(lat, lng, q);
+    centerPoint(lat, lng, 15);
+  } catch { setVerdict("warn", "Address lookup failed — try again"); }
+  finally { addrBusy = false; btn.disabled = false; btn.textContent = "Check"; }
+}
+document.getElementById("addr-form").onsubmit = (e) => {
   e.preventDefault();
   const q = document.getElementById("addr").value.trim();
-  const out = document.getElementById("addr-result");
   if (!q) return;
-  out.hidden = false; out.textContent = "Looking up…";
-  try {
-    const r = await fetch("/outages/geocode?q=" + encodeURIComponent(q));
-    const hits = await r.json();
-    if (!hits.length){ checkedPoint = null; document.getElementById("report-btn").hidden = true; out.textContent = "Address not found."; return; }
-    const lat = +hits[0].lat, lng = +hits[0].lon;
-    if (!provinceData) await loadProvince().catch(()=>{});
-    checkedPoint = { lat, lng }; syncReportVisibility();
-    document.getElementById("report-note").textContent = "Reporting for: " + q;
-    const inside = (lastCases||[]).filter(c => inCase(lat,lng,c));
-    const spIn = provinceData ? provinceData.outages.filter(o => !/restored/i.test(o.latest) &&
-      (mode === "scheduled" ? /^planned$/i.test(o.planned) : !/^planned$/i.test(o.planned)) &&
-      o.polygons.some(p=>pointInPolygon(lat,lng,p))) : [];
-    out.innerHTML = inside.length
-      ? mode === "scheduled"
-        ? "<b>" + esc(q) + "</b> is inside a planned outage area (" + inside[0].initCust.toLocaleString() + " homes, starts " + fmtTime(inside[0].outTime) + ")."
-        : "<b>" + esc(q) + "</b> is inside an outage area (" + inside[0].curCust.toLocaleString() + " homes still out)."
-      : spIn.length ? "<b>" + esc(q) + "</b> is in a SaskPower " + (mode === "scheduled" ? "planned " : "") + "outage area: " + esc(spIn[0].region) + "."
-      : "<b>" + esc(q) + "</b> is not inside any " + (mode === "scheduled" ? "planned " : "") + "outage area shown.";
-    if (window._meMarker) map.removeLayer(window._meMarker);
-    window._meMarker = L.marker([lat,lng]).addTo(map).bindPopup(esc(hits[0].display_name));
-    centerPoint(lat, lng, 15);
-    window._meMarker.openPopup();
-  } catch { out.textContent = "Address lookup failed."; }
+  document.getElementById("addr").blur();
+  checkAddress(q);
 };
 let reportLayer = L.layerGroup();
 // Personal reports are CURRENT power state: they belong only in the live
@@ -1107,14 +1155,63 @@ async function loadReports(){
     syncReportVisibility();
   } catch {}
 }
-let checkedPoint = null;
+let checkedPoint = null, checkedQuery = null, checkedLabel = "";
+function setVerdict(kind, html){
+  const out = document.getElementById("addr-result");
+  out.className = "v-" + kind;
+  out.innerHTML = '<span class="vdot" aria-hidden="true"></span><span>' + html + "</span>";
+  out.hidden = false;
+}
+function clearChecked(fit){
+  checkedPoint = null; checkedQuery = null; checkedLabel = "";
+  document.getElementById("addr-result").hidden = true;
+  document.getElementById("report-btn").hidden = true;
+  document.querySelectorAll(".menu").forEach(m => m.hidden = true);
+  if (window._meMarker){ map.removeLayer(window._meMarker); window._meMarker = null; }
+  if (window._meRing){ map.removeLayer(window._meRing); window._meRing = null; }
+  if (fit) fitToOutages();
+}
+function markPoint(lat, lng, accuracy){
+  if (window._meMarker) map.removeLayer(window._meMarker);
+  if (window._meRing) map.removeLayer(window._meRing);
+  window._meRing = accuracy && accuracy > 30
+    ? L.circle([lat,lng], { radius: Math.min(accuracy, 150), color:"#60a5fa", weight:1,
+        opacity:.5, fillColor:"#60a5fa", fillOpacity:.08, interactive:false }).addTo(map) : null;
+  // divIcon, not circleMarker: SVG paths scale up hugely mid-flyTo zoom.
+  window._meMarker = L.marker([lat,lng], { icon: L.divIcon({ className:"me-dot-wrap",
+    html:'<span class="me-dot"></span>', iconSize:[22,22], iconAnchor:[11,11] }),
+    interactive:false, keyboard:false }).addTo(map);
+}
+// One verdict for address check, locate, and dropped pin. label = short
+// address, or null for "you". Returns nothing; renders into the status row.
+async function showVerdict(lat, lng, label){
+  if (!provinceData) await loadProvince().catch(()=>{});
+  const inside = (lastCases||[]).filter(c => inCase(lat,lng,c) &&
+    (mode === "scheduled" ? (c.status === "scheduled" || c.status === "planned") : c.curCust > 0));
+  const spIn = provinceData ? provinceData.outages.filter(o => !/restored/i.test(o.latest) &&
+    (mode === "scheduled" ? /^planned$/i.test(o.planned) : !/^planned$/i.test(o.planned)) &&
+    o.polygons.some(p => pointInPolygon(lat,lng,p))) : [];
+  const at = label ? " at <b>" + esc(label) + "</b>" : " where you are";
+  if (mode === "scheduled"){
+    if (inside.length) setVerdict("warn", "Planned outage" + at + " · starts " + fmtTime(inside[0].outTime));
+    else if (spIn.length) setVerdict("warn", "SaskPower planned outage" + at + " · " + esc(spIn[0].region));
+    else setVerdict("ok", "No planned outage" + at);
+  } else if (inside.length){
+    setVerdict("out", (label ? "Outage" + at : "You're in an outage") + " · " +
+      inside[0].curCust.toLocaleString() + " homes still out");
+  } else if (spIn.length){
+    setVerdict("out", "SaskPower outage" + at + " · " + esc(spIn[0].region));
+  } else {
+    setVerdict("ok", "No outage reported" + at);
+  }
+}
 function toggleMenu(id){
   for (const m of document.querySelectorAll(".menu"))
     m.hidden = (m.id !== id) ? true : !m.hidden;
   document.getElementById("report-btn").setAttribute("aria-expanded", !document.getElementById("report-menu").hidden);
   
 }
-document.getElementById("report-btn").onclick = () => toggleMenu("report-menu");
+document.getElementById("report-btn").onclick = () => { map.closePopup(); toggleMenu("report-menu"); };
 
 document.addEventListener("pointerdown", (e) => {
   if (!e.target.closest(".menu-wrap")){
@@ -1123,24 +1220,25 @@ document.addEventListener("pointerdown", (e) => {
   }
 });
 async function sendReport(kind, lat, lng){
-  const out = document.getElementById("addr-result");
-  const r = await fetch("/outages/report", { method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({ lat, lng, kind }) });
-  const d = await r.json();
-  out.hidden = false;
-  out.textContent = r.ok ? "Thank you! 🙏 Your report is on the map and helps neighbours see what\u2019s really dark. It fades over 6 hours."
-    : (d.error || "Report failed.");
-  if (r.ok){ loadReports(); centerPoint(lat, lng, Math.max(map.getZoom(), 15)); }
+  try {
+    const r = await fetch("/outages/report", { method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({ lat, lng, kind }) });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok){
+      setVerdict("ok", "Reported — thank you. Fades over 6 hours.");
+      loadReports(); centerPoint(lat, lng, Math.max(map.getZoom(), 15));
+    } else setVerdict("warn", esc(d.error || "Report failed — try again"));
+  } catch { setVerdict("warn", "Report failed — try again"); }
 }
 document.querySelectorAll("[data-report]").forEach(b => b.onclick = () => {
   const kind = b.dataset.report;
   document.querySelectorAll(".menu").forEach(m => m.hidden = true);
   const out = document.getElementById("addr-result");
   if (checkedPoint){ sendReport(kind, checkedPoint.lat, checkedPoint.lng); return; }
-  out.hidden = false; out.textContent = "Getting your location…";
+  setVerdict("info", "Getting your location…");
   navigator.geolocation.getCurrentPosition(
     (pos) => sendReport(kind, pos.coords.latitude, pos.coords.longitude),
-    () => { out.textContent = "Location unavailable — enter your address above, check it, then report."; },
+    () => { setVerdict("warn", "Location unavailable — check your address first"); },
     { enableHighAccuracy:true, timeout:10000 });
 });
 const fbDialog = document.getElementById("feedback-dialog");
@@ -1160,8 +1258,8 @@ document.getElementById("feedback-form").onsubmit = async (e) => {
   const d = await r.json();
   fbDialog.close();
   document.getElementById("feedback-text").value = "";
-  out.hidden = false;
-  out.textContent = r.ok ? "Thank you! 🙏 Feedback received — it helps make this map better for everyone." : (d.error || "Feedback failed.");
+  if (r.ok) setVerdict("ok", "Feedback received — thank you.");
+  else setVerdict("warn", esc(d.error || "Feedback failed"));
 };
 const sheet = document.getElementById("sheet");
 const handle = document.getElementById("handle");
@@ -1460,49 +1558,95 @@ setInterval(tickUpdated, 1000);
 load();
 loadReports();
 loadProvince().catch(()=>{});
-document.getElementById("addr").addEventListener("input", (e) => { if (!e.target.value.trim()){ checkedPoint = null; document.getElementById("report-btn").hidden = true; } });
+const addrInput = document.getElementById("addr");
+const addrClear = document.getElementById("addr-clear");
+const suggestBox = document.getElementById("addr-suggest");
+function hideSuggest(){ suggestBox.hidden = true; suggestBox.innerHTML = ""; }
+let suggestSeq = 0, suggestTimer = null;
+addrInput.addEventListener("input", () => {
+  const q = addrInput.value.trim();
+  addrClear.hidden = !q;
+  // Editing after a check invalidates it: never report the old address.
+  if (checkedPoint && q !== checkedQuery) clearChecked(false);
+  clearTimeout(suggestTimer);
+  if (q.length < 4 || q === checkedQuery){ hideSuggest(); return; }
+  const seq = ++suggestSeq;
+  suggestTimer = setTimeout(async () => {
+    try {
+      const r = await fetch("/outages/geocode?limit=5&q=" + encodeURIComponent(q));
+      const hits = await r.json();
+      if (seq !== suggestSeq || document.activeElement !== addrInput) return;
+      const seen = new Set(), rows = [];
+      for (const h of hits || []){
+        const label = (h.display_name || "").split(",").slice(0, 3).join(",").trim();
+        if (!label || seen.has(label)) continue;
+        seen.add(label); rows.push({ label, h });
+        if (rows.length >= 4) break;
+      }
+      if (!rows.length){ hideSuggest(); return; }
+      suggestBox.innerHTML = "";
+      for (const { label, h } of rows){
+        const b = document.createElement("button");
+        b.type = "button"; b.setAttribute("role", "option"); b.textContent = label;
+        b.onclick = () => {
+          const parts = label.split(",").map(x => x.trim());
+          const short = (/^\d+$/.test(parts[1] || "") ? parts.slice(0, 3) : parts.slice(0, 2)).join(", ");
+          addrInput.value = short; addrClear.hidden = false; addrInput.blur();
+          checkAddress(short, h);
+        };
+        suggestBox.appendChild(b);
+      }
+      suggestBox.hidden = false;
+    } catch { hideSuggest(); }
+  }, 400);
+});
+addrInput.addEventListener("keydown", (e) => { if (e.key === "Escape") hideSuggest(); });
+addrInput.addEventListener("blur", () => setTimeout(hideSuggest, 150));
+addrClear.onclick = () => {
+  addrInput.value = ""; addrClear.hidden = true; hideSuggest();
+  clearChecked(true); addrInput.focus();
+};
 document.getElementById("addr-locate").onclick = () => {
-  const out = document.getElementById("addr-result");
-  out.hidden = false; out.textContent = "Finding your location…";
-  if (!navigator.geolocation){ out.textContent = "Location is not available in this browser — enter your address instead."; return; }
+  const btn = document.getElementById("addr-locate");
+  if (btn.classList.contains("busy")) return;
+  if (!navigator.geolocation){
+    setVerdict("warn", "Location unavailable — type your address");
+    addrInput.focus(); return;
+  }
+  btn.classList.add("busy");
   navigator.geolocation.getCurrentPosition(async (pos) => {
-    if (!provinceData) await loadProvince().catch(()=>{});
-    const { latitude: lat, longitude: lng } = pos.coords;
-    checkedPoint = { lat, lng }; syncReportVisibility();
-    if (window._meMarker) map.removeLayer(window._meMarker); window._meMarker = L.circleMarker([lat,lng], { radius:8, color:"#60a5fa", fillColor:"#60a5fa", fillOpacity:.9 }).addTo(map);
-    const inside = (lastCases||[]).filter(c => c.curCust > 0 && inCase(lat,lng,c));
-    const spInside = provinceData ? provinceData.outages.filter(o => !/restored/i.test(o.latest) &&
-      (mode === "scheduled" ? /^planned$/i.test(o.planned) : !/^planned$/i.test(o.planned)) &&
-      o.polygons.some(p => pointInPolygon(lat,lng,p))) : [];
-    const verdict = mode === "scheduled"
-      ? (spInside.length ? "⚠️ SaskPower planned outage area: " + spInside[0].region
-        : "✅ No planned outage shown for this spot.")
-      : inside.length ? "⚠️ Power out near you — " + inside[0].curCust.toLocaleString() + " homes still out in your area."
-      : spInside.length ? "⚠️ SaskPower outage area: " + spInside[0].region
-      : "✅ Power looks fine here — you are not inside any reported outage area. If your power is out, check your breaker, then tap Report.";
-    showToast(verdict);
-    out.hidden = false; out.textContent = verdict;
+    btn.classList.remove("busy");
+    const { latitude: lat, longitude: lng, accuracy } = pos.coords;
+    checkedPoint = { lat, lng }; checkedQuery = ""; checkedLabel = "";
+    syncReportVisibility();
     document.getElementById("report-note").textContent = "Reporting for: your location";
-    centerPoint(lat, lng, 16);
-  }, () => { out.textContent = "Location permission denied — enter your address instead."; },
-  { enableHighAccuracy:true, timeout:10000 });
+    markPoint(lat, lng, accuracy);
+    await showVerdict(lat, lng, null);
+    centerPoint(lat, lng, 15);
+  }, () => {
+    btn.classList.remove("busy");
+    setVerdict("warn", "Location blocked — type your address");
+    addrInput.focus();
+  }, { enableHighAccuracy:true, timeout:10000 });
 };
 map.on("contextmenu", async (e) => {
   const { lat, lng } = e.latlng;
-  checkedPoint = { lat, lng }; syncReportVisibility();
+  checkedPoint = { lat, lng }; checkedQuery = ""; checkedLabel = "";
+  syncReportVisibility();
   document.getElementById("report-note").textContent = "Reporting for: dropped pin";
-  // A dropped pin must be visible, and re-dropping replaces it (no leak).
-  if (window._meMarker) map.removeLayer(window._meMarker);
-  window._meMarker = L.marker([lat,lng]).addTo(map)
-    .bindPopup("📍 Pin dropped — tap Report for this spot").openPopup();
-  showToast("📍 Pin dropped — tap Report for this spot");
+  markPoint(lat, lng);
+  await showVerdict(lat, lng, null);
   try {
     const r = await fetch("/outages/geocode?lat=" + lat + "&lng=" + lng);
     const d = await r.json();
-    if (d.display_name && !document.getElementById("addr").value.trim()) document.getElementById("addr").value = d.display_name.split(",").slice(0,2).join(",");
+    if (d.display_name && !addrInput.value.trim()){
+      const short = d.display_name.split(",").slice(0,2).join(",").trim();
+      addrInput.value = short; addrClear.hidden = false;
+      checkedQuery = short; checkedLabel = short;
+      document.getElementById("report-note").innerHTML = "Reporting for <b>" + esc(short) + "</b>";
+    }
   } catch {}
-});
-let suppressLogoClick = false;
+});let suppressLogoClick = false;
 document.getElementById("logo-title").onclick = () => { if (!suppressLogoClick) location.reload(); };
 // Pull-to-refresh from the header only (never the map, so panning south is
 // safe), with a visible indicator; overscroll-behavior:none stops the
