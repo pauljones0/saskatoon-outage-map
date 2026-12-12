@@ -285,7 +285,7 @@ const PAGE = `<!doctype html>
   .menu-wrap { position:relative; }
   .menu { position:absolute; right:0; top:calc(100% + 6px); z-index:900; display:flex; flex-direction:column;
           gap:.3rem; background:var(--panel); border:1px solid var(--line); border-radius:14px;
-          padding:.5rem; box-shadow:0 12px 40px rgba(0,0,0,.6); min-width:210px; }
+          padding:.5rem; box-shadow:0 12px 40px rgba(0,0,0,.6); min-width:210px; max-width:calc(100vw - 24px); }
   .menu[hidden] { display:none; }
   .menu button { text-align:left; }
   .menu-note { font-size:.78rem; color:var(--dim); padding:.2rem .4rem; }
@@ -322,10 +322,11 @@ const PAGE = `<!doctype html>
     main { height:calc(100dvh - 168px) !important; }
     main { display:block; position:relative; height:calc(100dvh - 128px); }
     #map { position:absolute; inset:0; height:100%; }
-    #list { position:absolute; left:0; right:0; bottom:0; max-height:38dvh; overflow-y:auto;
+    #list { position:absolute; left:0; right:0; bottom:0; max-height:30dvh; overflow-y:auto;
             background:var(--bg); border-top:2px solid var(--line); border-radius:16px 16px 0 0;
             box-shadow:0 -8px 30px rgba(0,0,0,.55); transition:max-height .25s ease; z-index:600; }
     #list.expanded { max-height:82dvh; }
+    #list.collapsed { max-height:52px; overflow:hidden; }
     #list::before { content:""; display:block; width:44px; height:5px; border-radius:999px;
             background:#3a4658; margin:.5rem auto .2rem; position:sticky; top:.5rem; z-index:2; }
     .legend { display:none; }
@@ -367,6 +368,7 @@ const PAGE = `<!doctype html>
     <div class="menu" id="layers-menu" hidden>
       <button id="fit" type="button">Fit to outages</button>
       <button id="heat" type="button" aria-pressed="false">Estimated dark area</button>
+      <button id="auto" type="button" aria-pressed="true">Auto-update: on</button>
     </div>
   </div>
   <button id="feedback-btn" type="button" title="Suggest an improvement to this site">💬</button>
@@ -670,11 +672,22 @@ document.getElementById("list").addEventListener("click", (e) => {
   if (window.innerWidth > 760) return;
   const list = document.getElementById("list");
   const rect = list.getBoundingClientRect();
-  if (e.clientY - rect.top < 34) list.classList.toggle("expanded");
+  if (e.clientY - rect.top < 40) {
+    if (list.classList.contains("collapsed")) list.classList.remove("collapsed");
+    else if (list.classList.contains("expanded")) { list.classList.remove("expanded"); list.classList.add("collapsed"); }
+    else list.classList.add("expanded");
+  }
 });
 load();
 loadReports();
-setInterval(load, 60000);
+let autoTimer = setInterval(load, 60000);
+document.getElementById("auto").onclick = (e) => {
+  const on = e.currentTarget.getAttribute("aria-pressed") !== "true";
+  e.currentTarget.setAttribute("aria-pressed", on);
+  e.currentTarget.textContent = "Auto-update: " + (on ? "on" : "off");
+  clearInterval(autoTimer);
+  if (on){ load(); autoTimer = setInterval(load, 60000); }
+};
 setInterval(loadReports, 60000);
 </script>
 </body>
