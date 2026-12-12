@@ -555,7 +555,7 @@ const PAGE = `<!doctype html>
 <button id="reset-toast" type="button" hidden>⌖ Back to outages</button>
 <main>
   <div id="playbar" hidden>
-    <button id="play-btn" type="button" aria-label="Play timeline">▶</button>
+    <button id="play-btn" type="button" aria-label="Play timeline"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></button>
     <input id="play-range" type="range" min="0" max="100" value="100" aria-label="Timeline">
     <span id="play-label"></span>
   </div>
@@ -931,6 +931,8 @@ function showToast(msg){
   clearTimeout(t._h); t._h = setTimeout(() => t.className = "", 4000);
 }
 let timeline = [], playTimer = null;
+const PLAY_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>';
+const PAUSE_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>';
 function buildTimeline(){
   const range = document.getElementById("play-range");
   const prevValue = +range.value, prevMax = +range.max;
@@ -993,14 +995,14 @@ document.getElementById("list").addEventListener("scroll", () => {
   });
 }, { passive:true });
 document.getElementById("play-btn").onclick = (e) => {
-  if (playTimer){ clearInterval(playTimer); playTimer = null; e.currentTarget.textContent = "▶"; return; }
-  e.currentTarget.textContent = "⏸";
+  if (playTimer){ clearInterval(playTimer); playTimer = null; e.currentTarget.innerHTML = PLAY_SVG; return; }
+  e.currentTarget.innerHTML = PAUSE_SVG;
   const range = document.getElementById("play-range");
   if (+range.value >= +range.max) range.value = 0;
   playTimer = setInterval(() => {
     range.value = +range.value + 1; updatePlayLabel(true);
     if (+range.value >= +range.max){ clearInterval(playTimer); playTimer = null;
-      document.getElementById("play-btn").textContent = "▶"; }
+      document.getElementById("play-btn").innerHTML = PLAY_SVG; }
   }, 1400);
 };
 document.getElementById("list").addEventListener("scroll", () => {
