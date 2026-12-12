@@ -953,7 +953,7 @@ function updatePlayLabel(moveCam){
       (ev.kind === "restored" ? " · restored" : " · " + ev.c.curCust.toLocaleString() + " out")
     : "";
   document.querySelectorAll(".card").forEach(el=>el.classList.toggle("active", ev && el.dataset.serial===ev.c.serial));
-  if (ev && moveCam){ const sh = shapes.get(ev.c.serial); if (sh && sh.getBounds) map.flyToBounds(sh.getBounds(), {padding:[30,30]}); }
+  
 }
 // Scrubbing updates label/highlight per pixel; the camera moves once, on release.
 document.getElementById("play-range").addEventListener("input", () => updatePlayLabel(false));
