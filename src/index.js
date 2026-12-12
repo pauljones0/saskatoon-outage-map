@@ -290,7 +290,7 @@ const PAGE = `<!doctype html>
 <meta property="og:type" content="website">
 <meta property="og:title" content="Saskatoon Outages — is your power out?">
 <meta property="og:description" content="Check your address, see who is still out, and report power on or off. A clearer map of the City of Saskatoon's outage data.">
-<meta property="og:image" content="https://raw.githubusercontent.com/pauljones0/saskatoon-outage-map/main/docs/map.png">
+<meta property="og:image:width" content="1600"><meta property="og:image:height" content="1000"><meta property="og:image" content="https://raw.githubusercontent.com/pauljones0/saskatoon-outage-map/main/docs/map.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Saskatoon Outages — is your power out?">
 <meta name="twitter:description" content="Check your address, see who is still out, and report power on or off.">
@@ -366,7 +366,7 @@ const PAGE = `<!doctype html>
   .dialog-actions { display:flex; justify-content:flex-end; gap:.5rem; margin-top:.9rem; }
   :focus-visible { outline:2px solid #60a5fa; outline-offset:2px; }
   .logo { width:30px; height:30px; vertical-align:-8px; margin-right:.35rem; }
-  header { flex-wrap:nowrap; }
+  header { display:grid; grid-template-columns:auto 1fr auto; align-items:center; column-gap:.6rem; } .stats{grid-column:1/-1;}
   header h1 { white-space:nowrap; }
   .head-right { margin-left:auto; display:flex; align-items:center; gap:.55rem; white-space:nowrap; height:28px; } .head-right > * { display:flex; align-items:center; height:28px; }
   #feedback-btn { border:none; background:transparent; font-size:1.15rem; padding:.2rem; }
@@ -488,7 +488,7 @@ const PAGE = `<!doctype html>
     <button data-mode="last24" aria-pressed="false">24h</button>
   </div>
   <div class="menu-wrap">
-    <button id="report-btn" type="button" class="primary" aria-haspopup="menu" aria-expanded="false">⚡ Report</button>
+    <button id="report-btn" type="button" class="primary" hidden aria-haspopup="menu" aria-expanded="false">⚡ Report</button>
     <div class="menu" id="report-menu" hidden>
       <button data-report="out" type="button">⚡ Power is OFF here</button>
       <button data-report="back" type="button">💡 Power is ON here</button>
@@ -670,7 +670,7 @@ document.getElementById("addr-form").onsubmit = async (e) => {
     const hits = await r.json();
     if (!hits.length){ out.textContent = "Address not found."; return; }
     const lat = +hits[0].lat, lng = +hits[0].lon;
-    checkedPoint = { lat, lng };
+    checkedPoint = { lat, lng }; document.getElementById("report-btn").hidden = false;
     document.getElementById("report-note").textContent = "Reporting for: " + q;
     L.marker([lat,lng]).addTo(map).bindPopup(esc(hits[0].display_name)).openPopup();
     map.setView([lat,lng], 15);
@@ -879,7 +879,7 @@ document.getElementById("addr-locate").onclick = () => {
   if (!navigator.geolocation){ out.textContent = "Location is not available in this browser — enter your address instead."; return; }
   navigator.geolocation.getCurrentPosition((pos) => {
     const { latitude: lat, longitude: lng } = pos.coords;
-    checkedPoint = { lat, lng };
+    checkedPoint = { lat, lng }; document.getElementById("report-btn").hidden = false;
     map.flyTo([lat,lng], 16);
     L.circleMarker([lat,lng], { radius:8, color:"#60a5fa", fillColor:"#60a5fa", fillOpacity:.9 }).addTo(map);
     const inside = (lastCases||[]).filter(c => c.curCust > 0 && c.polygon.length >= 3 && pointInPolygon(lat,lng,c.polygon));
@@ -890,7 +890,7 @@ document.getElementById("addr-locate").onclick = () => {
 };
 map.on("contextmenu", async (e) => {
   const { lat, lng } = e.latlng;
-  checkedPoint = { lat, lng };
+  checkedPoint = { lat, lng }; document.getElementById("report-btn").hidden = false;
   document.getElementById("report-note").textContent = "Reporting for: dropped pin";
   showToast("📍 Pin dropped — tap Report for this spot");
   try {
