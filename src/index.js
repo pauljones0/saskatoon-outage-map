@@ -509,7 +509,7 @@ export default {
     if (url.pathname === "/outages/stats") return stats(env);
     if (url.pathname === "/outages/og.jpg") {
       const bin = Uint8Array.from(atob(OG_JPG_B64), c => c.charCodeAt(0));
-      return new Response(bin, { headers: { "Content-Type": "image/jpeg", "Cache-Control": "public, max-age=86400, s-maxage=86400" } });
+      return new Response(bin, { headers: { "Content-Type": "image/jpeg", "Content-Length": String(bin.length), "Cache-Control": "public, max-age=86400, s-maxage=86400" } });
     }
     if (url.pathname === "/outages/province") return province();
     if (url.pathname === "/outages/province-history") return provinceHistory(env);
@@ -522,12 +522,14 @@ export default {
     if (url.pathname === "/outages" || url.pathname === "/outages/") {
       const cf = request.cf || {};
       const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
-      const page = PAGE.replaceAll("__NONCE__", nonce).replace("__CF_LOC__", JSON.stringify({lat: cf.latitude||null, lng: cf.longitude||null, city: cf.city||null}));
+      const socialBot = /Twitterbot|facebookexternalhit|Discordbot|Slackbot|LinkedInBot|WhatsApp|TelegramBot/i.test(request.headers.get("User-Agent") || "");
+      let page = PAGE.replaceAll("__NONCE__", nonce).replace("__CF_LOC__", JSON.stringify({lat: cf.latitude||null, lng: cf.longitude||null, city: cf.city||null}));
+      if (socialBot) page = page.replace('<meta name="robots" content="noindex, nofollow">', "");
       return new Response(page, {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
-          "X-Robots-Tag": "noindex, nofollow", "X-Frame-Options": "DENY", "Permissions-Policy": "geolocation=(self)",
+          ...(socialBot ? {} : { "X-Robots-Tag": "noindex, nofollow" }), "X-Frame-Options": "DENY", "Permissions-Policy": "geolocation=(self)",
           "Content-Security-Policy": "default-src 'self'; script-src 'self' https://unpkg.com 'nonce-" + nonce + "'; style-src 'self' https://unpkg.com 'nonce-" + nonce + "'; img-src 'self' data: https://server.arcgisonline.com https://unpkg.com; connect-src 'self'; font-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
         },
       });
@@ -545,11 +547,11 @@ const PAGE = `<!doctype html>
 <meta property="og:type" content="website">
 <meta property="og:title" content="Saskatchewan Outages — is your power out?">
 <meta property="og:description" content="Check your address, see who is still out, and report power on or off. A clearer map of the City of Saskatoon's outage data.">
-<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://example.com/outages/og.jpg">
+<meta property="og:url" content="https://example.com/outages"><meta property="og:image" content="https://example.com/outages/og.jpg?v=2"><meta property="og:image:secure_url" content="https://example.com/outages/og.jpg?v=2"><meta property="og:image:type" content="image/jpeg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="Saskatchewan outage map">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Saskatchewan Outages — is your power out?">
 <meta name="twitter:description" content="Check your address, see who is still out, and report power on or off.">
-<meta name="twitter:image" content="https://example.com/outages/og.jpg">
+<meta name="twitter:image" content="https://example.com/outages/og.jpg?v=2"><meta name="twitter:image:alt" content="Saskatchewan outage map">
 <meta name="theme-color" content="#0d1117">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 48 48%27%3E%3Crect width=%2748%27 height=%2748%27 rx=%2710%27 fill=%27%2314532d%27/%3E%3Cpath d=%27M6 34 Q24 20 42 34%27 stroke=%27%23fbbf24%27 stroke-width=%273%27 fill=%27none%27/%3E%3Cpath d=%27M24 6 l3 7 h-6 z%27 fill=%27%23fde68a%27/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://unpkg.com">
@@ -739,7 +741,7 @@ const PAGE = `<!doctype html>
   .menu-wrap { order:3; flex:0 0 auto; }
   #report-btn { padding:.45rem 1rem; min-height:40px; }
   main { display:grid; grid-template-columns:360px 1fr; flex:1; min-height:0; }
-  #list { overflow-y:auto; border-right:1px solid var(--line); }
+  #list { overflow-y:auto; border-right:1px solid var(--line); padding-bottom:15dvh; }
   #map { height:100%; background:var(--bg); }
   .group { padding:.55rem 1rem .3rem; font-size:.74rem; font-weight:700; letter-spacing:.07em;
            text-transform:uppercase; color:var(--dim); position:sticky; top:0; background:var(--bg); }
@@ -1123,7 +1125,7 @@ async function loadProvince(fly){
     for (const poly of o.polygons){
     const provPoly = L.polygon(poly, { pane:"provincePane", color: planned ? "#93c5fd" : "#fca5a5", weight:1.2,
       dashArray:"5 4", opacity:.75, fillColor: planned ? "#60a5fa" : "#f87171", fillOpacity: planned ? .10 : .07 });
-    provPoly._baseFill = planned ? .10 : .07;
+    provPoly._baseFill = planned ? .10 : .07; provPoly._region = o.region;
     provPoly
       .bindPopup((() => { const ps = planned ? plannedSummary(o) : null;
         return "<b>" + esc(o.region) + "</b>" + (ps ? " · " + ps.homes + " homes<br>" + ps.meta
@@ -1247,10 +1249,17 @@ async function loadInner(){
       (c.cause && c.cause.toLowerCase() !== "unknown" ? " · cause: " + esc(c.cause) : "") +
       (c.message ? "<br>" + esc(c.message) : "") + "</div>";
     const activate = () => {
+      selectedSerial = c.serial;
       document.querySelectorAll(".card.active").forEach(e=>e.classList.remove("active"));
       card.classList.add("active");
+      scrollCardIntoList(card);
+      for (const [serial, sh] of shapes)
+        if (sh.setStyle) sh.setStyle({ weight: serial === c.serial ? 5 : 2.5 });
       const s = shapes.get(c.serial);
-      if (s){ if (s.getBounds) fitCamera(s.getBounds().pad(0.25), { maxZoom: 16 }); else centerPoint(s.getLatLng().lat, s.getLatLng().lng, 15); s.openPopup(); }
+      if (chronoActive){ renderChrono();
+        const pairs = currentPairs(c);
+        if (pairs.length) fitCamera(L.latLngBounds(pairs.map(p=>p.ring).flat()).pad(0.25), { maxZoom: 16 });
+      } else if (s){ if (s.getBounds) fitCamera(s.getBounds().pad(0.25), { maxZoom: 16 }); else centerPoint(s.getLatLng().lat, s.getLatLng().lng, 15); s.openPopup(); }
     };
     card.onclick = activate;
     list.appendChild(card);
@@ -1291,8 +1300,11 @@ function appendProvinceCards(){
       '<div class="meta">' + (ps ? ps.meta : esc(fmtNums(o.latest))) +
       "<br><i>SaskPower, updated " + esc(o.updated) + "</i></div>";
     card.onclick = () => {
+      selectedSerial = null;
       document.querySelectorAll(".card.active").forEach(e=>e.classList.remove("active"));
       card.classList.add("active");
+      scrollCardIntoList(card);
+      provinceLayer.eachLayer(l => l.setStyle && l.setStyle(l._region === o.region ? { weight:3.5, opacity:1 } : { weight:1.2, opacity:.75 }));
       const pts = o.polygons.flat();
       if (pts.length) fitCamera(L.latLngBounds(pts).pad(0.15), { maxZoom: 13 });
     };
@@ -1649,6 +1661,7 @@ function ensureProvHistory(){
       const r = await fetch("/outages/province-history");
       if (r.ok){ const d = await r.json(); if (Array.isArray(d.regions)) provHistory = d; }
     } catch {}
+    buildTimeline();
     if (chronoActive) renderChrono();
   })();
   return provHistoryPromise;
@@ -1681,6 +1694,21 @@ function buildTimeline(){
       if (Number.isFinite(rt) && rt > t && rt <= Date.now())
         timeline.push({ t: rt, c, kind:"restored", count: 0 });
     }
+  }
+  if (provHistory) for (const entry of provHistory.regions){
+    let prev = null;
+    for (const h of entry.history){
+      const restoredNow = (/restored/i.test(h.latest) && !(prev && /restored/i.test(prev.latest))) ||
+        (!h.present && prev && prev.present);
+      if (restoredNow && !/^planned$/i.test(h.planned))
+        timeline.push({ t: h.ts, c: null, kind: "prov-restored", label: entry.region });
+      prev = h;
+    }
+  } else if (provinceData) for (const o of provinceData.outages){
+    if (/^planned$/i.test(o.planned) || !/restored/i.test(o.latest)) continue;
+    const upd = parseProvUpdated(o.updated, Date.now());
+    if (upd !== null && upd <= Date.now())
+      timeline.push({ t: upd, c: null, kind: "prov-restored", label: o.region });
   }
   timeline.sort((a,b)=>a.t-b.t);
   bar.hidden = timeline.length < 2;
@@ -1789,32 +1817,34 @@ function renderChrono(){
   // areas already reported by the playhead, never forward-fill today's
   // areas into the past. Popup carries the updated stamp either way.
   const provArchived = provHistory && provHistory.since !== null && ev.t >= provHistory.since;
+  const provPoly = (polys, restored, popup) => { for (const poly of polys)
+    L.polygon(poly, { pane:"provincePane", color: restored ? "#4ade80" : "#fca5a5", weight:1.2, dashArray:"5 4",
+      opacity:.8, fillColor: restored ? "#4ade80" : "#f87171", fillOpacity: restored ? .14 : .07 })
+      .bindPopup(popup).addTo(chronoLayer); };
   if (provArchived) for (const entry of provHistory.regions){
-    let st = null;
-    for (const h of entry.history){ if (h.ts <= ev.t) st = h; else break; }
-    if (!st || !st.present || /^planned$/i.test(st.planned) || /restored/i.test(st.latest)) continue;
-    for (const poly of entry.polygons)
-      L.polygon(poly, { pane:"provincePane", color:"#fca5a5", weight:1.2, dashArray:"5 4",
-        opacity:.75, fillColor:"#f87171", fillOpacity:.07 })
-        .bindPopup("<b>" + esc(entry.region) + "</b><br>" + esc(fmtNums(st.latest)) +
-          "<br><i>SaskPower, updated " + esc(st.updated) + "</i>")
-        .addTo(chronoLayer);
+    let st = null, wasPresent = false;
+    for (const h of entry.history){ if (h.ts <= ev.t){ if (h.present) wasPresent = true; st = h; } else break; }
+    if (!st || /^planned$/i.test(st.planned)) continue;
+    const restored = /restored/i.test(st.latest) || (!st.present && wasPresent);
+    if (!st.present && !restored) continue;
+    provPoly(entry.polygons, restored, "<b>" + esc(entry.region) + "</b><br>" +
+      (restored ? "Power restored" : esc(fmtNums(st.latest))) +
+      "<br><i>SaskPower, updated " + esc(st.updated) + "</i>");
   }
   else if (provinceData) for (const o of provinceData.outages){
-    if (/^planned$/i.test(o.planned) || /restored/i.test(o.latest)) continue;
+    if (/^planned$/i.test(o.planned)) continue;
     const upd = parseProvUpdated(o.updated, ev.t);
-    if (upd !== null && upd > ev.t) continue;
-    for (const poly of o.polygons)
-      L.polygon(poly, { pane:"provincePane", color:"#fca5a5", weight:1.2, dashArray:"5 4",
-        opacity:.75, fillColor:"#f87171", fillOpacity:.07 })
-        .bindPopup("<b>" + esc(o.region) + "</b><br>" + esc(fmtNums(o.latest)) +
-          "<br><i>SaskPower, updated " + esc(o.updated) + "</i>")
-        .addTo(chronoLayer);
+    const restoredText = /restored/i.test(o.latest);
+    if (!restoredText && upd !== null && upd > ev.t) continue;
+    const restored = restoredText && (upd === null || upd <= ev.t);
+    provPoly(o.polygons, restored, "<b>" + esc(o.region) + "</b><br>" +
+      (restored ? "Power restored" : esc(fmtNums(o.latest))) +
+      "<br><i>SaskPower, updated " + esc(o.updated) + "</i>");
   }
   for (const c of (lastCases||[])){
     const st = stateAt(c, ev.t);
     if (!st) continue;
-    const hl = c.serial === ev.c.serial;
+    const hl = c.serial === (ev.c && ev.c.serial) || c.serial === selectedSerial;
     const count = st.length ? st[0].count : 0;
     const popup = "<b>" + (count > 0 ? count.toLocaleString() + " homes without power" : "Power restored") +
       "</b><br>" + when + "<br>Out since " + fmtTime(c.outTime);
@@ -1858,17 +1888,17 @@ function exitChrono(reload = true){
 // Drawer follows the playhead: smooth-scroll the list (never the page) to
 // the card for the event at the playhead, unless the user just scrolled
 // the drawer by hand (then highlight only, for a few seconds).
-let lastChronoSerial = null, lastManualListScroll = 0, autoScrollUntil = 0;
+let lastChronoSerial = null, lastManualListScroll = 0, autoScrollUntil = 0, selectedSerial = null;
 function scrollCardIntoList(card){
   const list = document.getElementById("list");
   const lr = list.getBoundingClientRect(), cr = card.getBoundingClientRect();
-  const target = list.scrollTop + (cr.top - lr.top) - 8;
+  const target = list.scrollTop + (cr.top - lr.top) - Math.max(0, (lr.height - cr.height) / 2);
   if (Math.abs(target - list.scrollTop) < 4) return;
   autoScrollUntil = Date.now() + 700;
   list.scrollTo({ top: Math.max(0, target), behavior: "smooth" });
 }
 function followPlayheadCard(ev){
-  if (!chronoActive || !ev){ lastChronoSerial = null; return; }
+  if (!chronoActive || !ev || !ev.c){ if (!ev || !ev.c) lastChronoSerial = null; return; }
   const card = document.querySelector('.card[data-serial="' + ev.c.serial + '"]');
   if (!card) return; // drawer still rebuilding; retry on next label update
   if (ev.c.serial === lastChronoSerial){
@@ -1904,11 +1934,12 @@ function updatePlayLabel(){
       ? playTime(timeline[0].t) + " – now" : "";
   } else if (ev){
     lbl.textContent = playTime(ev.t) +
-      (ev.kind === "restored" ? " · restored" : " · " + (ev.count ?? ev.c.curCust).toLocaleString() + " out");
+      (ev.kind === "prov-restored" ? " · SaskPower restored"
+       : ev.kind === "restored" ? " · restored" : " · " + (ev.count ?? ev.c.curCust).toLocaleString() + " out");
   } else lbl.textContent = "";
   range.style.setProperty("--pct", (+range.max ? (+range.value / +range.max * 100) : 100) + "%");
   document.querySelectorAll(".card").forEach(el =>
-    el.classList.toggle("active", chronoActive && !!ev && el.dataset.serial === ev.c.serial));
+    el.classList.toggle("active", chronoActive && !!ev && ((!!ev.c && el.dataset.serial === ev.c.serial) || el.dataset.serial === selectedSerial)));
   followPlayheadCard(ev);
   document.getElementById("play-prev").disabled = i <= 0;
   document.getElementById("play-next").disabled = i >= +range.max;
