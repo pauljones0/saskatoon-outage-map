@@ -53,7 +53,6 @@ function parseCases(xml) {
       polygons: [polygon], types: [type0],
       serial: field(b, "SERIAL").replace(/^\*/, ""),
       desc: field(b, "DESC"),
-      notes: field(b, "NOTES"),
       planned,
       status: statusOf(planned, caseStat, workStat),
       lat: parseFloat(field(b, "AVGLAT")),
@@ -64,7 +63,6 @@ function parseCases(xml) {
       restoreTime: field(b, "RESTORETIM"),
       cause: field(b, "DESC_CAUSE"),
       message: field(b, "PUBLICMSG"),
-      polygon,
     });
   }
   return cases;
@@ -108,9 +106,9 @@ async function parcels(mode, serial) {
   });
   const cases = parseCases(await res.text());
   const c = cases.find((x) => x.serial === serial);
-  if (!c || c.polygon.length < 3)
+  if (!c || !c.polygons[0] || c.polygons[0].length < 3)
     return new Response(JSON.stringify({ error: "case not found" }), { status: 404, headers: { "Content-Type": "application/json" } });
-  const rings = [c.polygon.map(([lat, lng]) => [lng, lat])];
+  const rings = c.polygons.map(p=>p.map(([lat, lng]) => [lng, lat]));
   const body = new URLSearchParams({
     geometry: JSON.stringify({ rings, spatialReference: { wkid: 4326 } }),
     geometryType: "esriGeometryPolygon",
@@ -246,7 +244,7 @@ async function stats(env) {
   let excluded = 0;
   for (const k of list.keys) {
     const e = await env.REPORTS.get(k.name, "json");
-    if (e && e.restoredAt && e.history.length) {
+    if (e && e.restoredAt && e.history.length && e.history[e.history.length-1].curCust === 0) {
       // Already restored when archiving first saw it: the true restore
       // moment is unknown, so it cannot count toward durations.
       if (e.history[0].curCust === 0) { excluded++; continue; }
@@ -279,7 +277,7 @@ export default {
       const changed = !last || last.curCust !== c.curCust || last.status !== c.status;
       if (changed) {
         entry.history.push({ ts: now, curCust: c.curCust, initCust: c.initCust, status: c.status, cause: c.cause, outTime: c.outTime, restoreTime: c.restoreTime });
-        entry.lastSeen = now; entry.desc = c.desc;
+        entry.lastSeen = now; entry.desc = c.desc; entry.changedAt = now;
         if (c.curCust === 0 && !entry.restoredAt) entry.restoredAt = now;
         if (c.curCust > 0) entry.restoredAt = null;
         await env.REPORTS.put(key, JSON.stringify(entry), { expirationTtl: 86400 * 90 });
@@ -301,7 +299,9 @@ export default {
       return api(url.searchParams.get("mode") || "current");
     }
     if (url.pathname === "/outages" || url.pathname === "/outages/") {
-      return new Response(PAGE, {
+      const cf = request.cf || {};
+      const page = PAGE.replace("__CF_LOC__", JSON.stringify({lat: cf.latitude||null, lng: cf.longitude||null, city: cf.city||null}));
+      return new Response(page, {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "public, max-age=120, s-maxage=120",
@@ -566,7 +566,10 @@ const PAGE = `<!doctype html>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
-const map = L.map("map", { preferCanvas:true, zoomControl:false }).setView([52.1332,-106.6700], 12);
+const CF_LOC = __CF_LOC__;
+const _cfInSK = CF_LOC.lat && +CF_LOC.lat > 49 && +CF_LOC.lat < 60 && +CF_LOC.lng > -110 && +CF_LOC.lng < -101;
+const map = L.map("map", { preferCanvas:true, zoomControl:false })
+  .setView(_cfInSK ? [+CF_LOC.lat, +CF_LOC.lng] : [52.1332,-106.6700], _cfInSK && CF_LOC.city !== "Saskatoon" ? 10 : 12);
 L.control.zoom({ position:"topright" }).addTo(map);
 L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
   { attribution:"Esri, HERE, Garmin, OpenStreetMap contributors", maxZoom:16 }).addTo(map);
@@ -605,6 +608,8 @@ function ago(s) {
 function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 function feederOf(c){ return (c.desc || "").split("_")[0] || "Unknown area"; }
 function isOut(c){ return c.curCust > 0; }
+function polyOf(c){ return (c.polygons && c.polygons[0]) || c.polygon || []; }
+function inCase(lat,lng,c){ return (c.polygons||[c.polygon||[]]).some(p=>p.length>=3 && pointInPolygon(lat,lng,p)); }
 function colorOf(c){
   if (c.status === "scheduled" || c.status === "planned") return "#fbbf24";
   if (c.status === "unverified") return "#c084fc";
@@ -659,8 +664,12 @@ async function loadInner(){
     : "No homes in Saskatoon are reported without power right now. If yours is out, check your breaker, then report it below.";
   window._fetchedAt = Date.parse(data.fetchedAt); tickUpdated();
 
-  const cases = [...data.cases].sort((a,b)=>
-    (isOut(b)-isOut(a)) || b.curCust-a.curCust || b.initCust-a.initCust);
+  const changedAt = (c) => {
+    const rt = c.curCust === 0 && c.restoreTime ? parseCityTime(c.restoreTime).getTime() : 0;
+    const ot = parseCityTime(c.outTime).getTime() || 0;
+    return Math.max(rt || 0, ot);
+  };
+  const cases = [...data.cases].sort((a,b)=> changedAt(b)-changedAt(a) || b.curCust-a.curCust);
   layer.clearLayers(); shapes.clear();
   const list = document.getElementById("list");
   const savedScroll = list.scrollTop;
@@ -677,9 +686,22 @@ async function loadInner(){
       "<br>Est. restore: " + fmtTime(c.restoreTime) +
       (c.message ? "<br>" + esc(c.message) : "");
     let shape = null;
-    if (c.polygon.length >= 3)
-      shape = L.polygon(c.polygon, { color, weight: out?2.5:1.5, fillColor:color,
-        fillOpacity: out?0.32:0.10, opacity: out?0.95:0.55 });
+    const rings = (c.polygons||[]).filter(p=>p.length>=3);
+    if (rings.length){
+      shape = L.layerGroup();
+      rings.forEach((ring,i)=>{
+        const t = String((c.types||[])[i] ?? "");
+        const rc = t === "1" ? "#4ade80" : t === "2" ? "#f87171" : color;
+        const rout = t === "2" ? true : t === "1" ? false : out;
+        L.polygon(ring, { color: rc, weight: rout?2.5:1.5, fillColor: rc,
+          fillOpacity: rout?0.32:0.10, opacity: rout?0.95:0.55 }).addTo(shape);
+      });
+      shape.getBounds = () => L.latLngBounds(rings.flat());
+      shape.setStyle = (st) => shape.eachLayer(l=>l.setStyle && l.setStyle(st));
+      shape.openPopup = () => { const f = shape.getLayers()[0]; if (f) f.openPopup(); };
+      shape.bindPopup = (p) => { shape.eachLayer(l=>l.bindPopup(p)); return shape; };
+      shape.on = (ev, fn) => { shape.eachLayer(l=>l.on(ev, fn)); return shape; };
+    }
     else if (Number.isFinite(c.lat) && Number.isFinite(c.lng))
       shape = L.circleMarker([c.lat,c.lng], { radius:9, color, weight:2, fillColor:color, fillOpacity:0.5 });
     if (shape){ shape.bindPopup(popup).addTo(layer); shapes.set(c.serial, shape);
@@ -757,60 +779,22 @@ document.getElementById("addr-form").onsubmit = async (e) => {
     const hits = await r.json();
     if (!hits.length){ out.textContent = "Address not found."; return; }
     const lat = +hits[0].lat, lng = +hits[0].lon;
+    if (!provinceData) await loadProvince().catch(()=>{});
     checkedPoint = { lat, lng }; document.getElementById("report-btn").hidden = false;
     document.getElementById("report-note").textContent = "Reporting for: " + q;
     if (window._meMarker) map.removeLayer(window._meMarker);
     window._meMarker = L.marker([lat,lng]).addTo(map).bindPopup(esc(hits[0].display_name)).openPopup();
     map.setView([lat,lng], 15);
-    const inside = (lastCases||[]).filter(c => c.polygon.length>=3 && pointInPolygon(lat,lng,c.polygon));
+    const inside = (lastCases||[]).filter(c => inCase(lat,lng,c));
+    const spIn = provinceData ? provinceData.outages.filter(o => !/restored/i.test(o.latest) && o.polygons.some(p=>pointInPolygon(lat,lng,p))) : [];
     out.innerHTML = inside.length
-      ? "<b>" + esc(q) + "</b> is inside " +
-        inside.map(c => "case #" + esc(c.serial) + " (" + c.curCust.toLocaleString() + " still out, " + esc(c.desc) + ")").join("; ") + "."
+      ? "<b>" + esc(q) + "</b> is inside an outage area (" + inside[0].curCust.toLocaleString() + " homes still out)."
+      : spIn.length ? "<b>" + esc(q) + "</b> is in a SaskPower outage area: " + esc(spIn[0].region) + "."
       : "<b>" + esc(q) + "</b> is not inside any outage area shown.";
   } catch { out.textContent = "Address lookup failed."; }
 };
 let reportLayer = L.layerGroup().addTo(map);
-let heatLayer = L.layerGroup();
-let heatOn = true, lastReports = [];
-function renderHeat(){
-  heatLayer.clearLayers();
-  if (!heatOn) return;
-  const out = lastCases.filter(c => c.curCust > 0 && c.polygon.length >= 3);
-  if (!out.length) return;
-  let minLat=90,maxLat=-90,minLng=180,maxLng=-180;
-  for (const c of out) for (const [la,ln] of c.polygon){
-    minLat=Math.min(minLat,la); maxLat=Math.max(maxLat,la);
-    minLng=Math.min(minLng,ln); maxLng=Math.max(maxLng,ln);
-  }
-  const step = 0.002; // ~110m cells
-  for (let la=minLat; la<maxLat; la+=step) for (let ln=minLng; ln<maxLng; ln+=step){
-    const clat = la+step/2, clng = ln+step/2;
-    let score = 0;
-    for (const c of out){
-      if (!pointInPolygon(clat, clng, c.polygon)) continue;
-      // density: customers out spread over polygon area (deg^2 approx)
-      let area = 0; const p = c.polygon;
-      for (let i=0,j=p.length-1;i<p.length;j=i++) area += (p[j][1]+p[i][1])*(p[j][0]-p[i][0]);
-      area = Math.abs(area/2) || 1e-6;
-      score += c.curCust / (area * 1e6); // customers per ~km2-ish unit
-    }
-    // reports: fresh ground truth boosts/clears nearby cells
-    for (const rep of lastReports){
-      const d = Math.hypot(rep.lat-clat, (rep.lng-clng)*0.61);
-      if (d > 0.004) continue;
-      const ageH = (Date.now()-rep.ts)/3600000;
-      const w = Math.max(0, 1-ageH/6) * (1-d/0.004);
-      if (rep.kind === "out") score += 15*w;
-      if (rep.kind === "back") score -= 15*w;
-    }
-    if (score <= 0.2) continue;
-    const t = Math.min(1, Math.log10(score) / 3); // log scale
-    const color = t > 0.66 ? "#ef4444" : t > 0.4 ? "#f97316" : "#facc15";
-    L.rectangle([[la,ln],[la+step,ln+step]],
-      { color, weight:0, fillColor:color, fillOpacity:0.12+0.5*t, interactive:false }).addTo(heatLayer);
-  }
-}
-
+let lastReports = [];
 async function loadReports(){
   try {
     const r = await fetch("/outages/reports"); const d = await r.json();
@@ -819,8 +803,7 @@ async function loadReports(){
     for (const rep of [...d.reports].sort((a,b)=>a.ts-b.ts)){
       const ageH = (Date.now() - rep.ts) / 3600000;
       let opacity = Math.max(0.15, 1 - ageH / 6);
-      const superseded = rep.kind !== "back" && (lastCases||[]).some(c => c.curCust === 0 &&
-        c.polygon.length >= 3 && pointInPolygon(rep.lat, rep.lng, c.polygon));
+      const superseded = rep.kind !== "back" && (lastCases||[]).some(c => c.curCust === 0 && inCase(rep.lat, rep.lng, c));
       if (superseded) opacity *= 0.3;
       const color = rep.kind === "back" ? "#4ade80" : rep.kind === "light" ? "#fbbf24" : "#f87171";
       const label = rep.kind === "back" ? "Power back" : rep.kind === "light" ? "Traffic light out" : "Power out";
@@ -1027,12 +1010,13 @@ document.getElementById("addr-locate").onclick = () => {
   const out = document.getElementById("addr-result");
   out.hidden = false; out.textContent = "Finding your location…";
   if (!navigator.geolocation){ out.textContent = "Location is not available in this browser — enter your address instead."; return; }
-  navigator.geolocation.getCurrentPosition((pos) => {
+  navigator.geolocation.getCurrentPosition(async (pos) => {
+    if (!provinceData) await loadProvince().catch(()=>{});
     const { latitude: lat, longitude: lng } = pos.coords;
     checkedPoint = { lat, lng }; document.getElementById("report-btn").hidden = false;
     map.flyTo([lat,lng], 16);
     if (window._meMarker) map.removeLayer(window._meMarker); window._meMarker = L.circleMarker([lat,lng], { radius:8, color:"#60a5fa", fillColor:"#60a5fa", fillOpacity:.9 }).addTo(map);
-    const inside = (lastCases||[]).filter(c => c.curCust > 0 && c.polygon.length >= 3 && pointInPolygon(lat,lng,c.polygon));
+    const inside = (lastCases||[]).filter(c => c.curCust > 0 && inCase(lat,lng,c));
     const spInside = provinceData ? provinceData.outages.filter(o => !/restored/i.test(o.latest) && o.polygons.some(p => pointInPolygon(lat,lng,p))) : [];
     const verdict = inside.length ? "⚠️ Power out near you — " + inside[0].curCust.toLocaleString() + " homes still out in your area."
       : spInside.length ? "⚠️ SaskPower outage area: " + spInside[0].region
@@ -1088,15 +1072,16 @@ document.querySelector("header").addEventListener("touchend", (e) => {
 setTimeout(() => { map.invalidateSize(); }, 300);
 window.addEventListener("resize", () => map.invalidateSize());
 window.addEventListener("orientationchange", () => setTimeout(() => map.invalidateSize(), 300));
-let autoTimer = setInterval(load, 60000);
+let autoTimer = setInterval(() => { if (!document.hidden) load(); }, 60000);
 document.getElementById("auto").onclick = (e) => {
   const on = e.currentTarget.getAttribute("aria-pressed") !== "true";
   e.currentTarget.setAttribute("aria-pressed", on);
   e.currentTarget.title = on ? "Auto-update on — tap to pause" : "Auto-update off — tap to resume";
   clearInterval(autoTimer);
-  if (on){ load(); autoTimer = setInterval(load, 60000); }
+  if (on){ load(); autoTimer = setInterval(() => { if (!document.hidden) load(); }, 60000); }
 };
-setInterval(loadReports, 60000);
+setInterval(() => { if (!document.hidden) loadReports(); }, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden){ load(); loadReports(); } });
 </script>
 </body>
 </html>`;
