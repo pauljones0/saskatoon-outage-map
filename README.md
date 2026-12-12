@@ -57,14 +57,21 @@ single Cloudflare Worker. No build step, no framework.
   integrated into the same Current/Scheduled views (planned areas only in
   Scheduled). SaskPower publishes no customer counts for unplanned areas,
   so those never inflate the header numbers.
-- **Archiving**: a cron snapshots both feeds into KV (write-on-change
-  only, to stay inside Cloudflare's free tier), building the timeline,
+- **Share links**: mode, scrubbed timeline moment, and a hand-moved
+  camera live in the URL (`?mode=scheduled`, `?t=<epoch seconds>`,
+  `?lat=&lng=&z=`); the live view is the clean bare URL.
+- **Archiving**: a cron snapshots both feeds into KV (write-on-change,
+  per-case churn coalesced to one write per case per 3 minutes, to stay
+  inside Cloudflare's free tier), building the timeline,
   restore-duration stats, and a 6-hour "affected" index that survives the
   City dropping restored cases from its feed. SaskPower has no history
   feed, so its archive starts whenever you deploy.
 - **Address lookup**: OpenStreetMap Nominatim, proxied through the Worker
   (Saskatoon-bounded first, province fallback, edge-cached).
-- **Basemap**: Esri World Dark Gray + Leaflet (SRI-pinned), strict CSP.
+- **Basemap**: Esri World Dark Gray + Leaflet 1.9.4 self-hosted from
+  static assets (`public/leaflet-1.9.4.*`, vendored after SRI
+  verification, BSD licence alongside), strict CSP with no third-party
+  script or style origin.
 - JSON endpoints under the route: `/api?mode=current|scheduled`,
   `/province`, `/province-history`, `/reports`, `/history?serial=…`
   (or `?serials=a,b,c`), `/stats`, `/geocode`, `/parcels` (City parcel

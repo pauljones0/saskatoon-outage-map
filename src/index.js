@@ -2,8 +2,7 @@
 // Upstream: POST https://outages.saskatoon.ca/Outages/Home/UpdatePushpin
 //   (no params = current, ?M=s = scheduled, ?M=t = last 24 hours)
 // Returns XML <NewDataSet><OMSCASES>…</OMSCASES></NewDataSet>, no auth.
-// This Worker is routed ONLY on example.com/outages* and is not linked
-// from anywhere on the main site.
+// Deploy on any route you like, e.g. example.com/outages*
 
 const UPSTREAM = "https://outages.saskatoon.ca/Outages/Home/UpdatePushpin";
 const MODES = { current: "", scheduled: "?M=s", last24: "?M=t" };
@@ -100,7 +99,7 @@ async function apiInner(mode, env) {
   try {
     res = await fetch(UPSTREAM + (MODES[mode] ?? ""), {
       method: "POST", signal: AbortSignal.timeout(8000),
-      headers: { "Content-Length": "0", "User-Agent": "example.com/outages (personal map)" },
+      headers: { "Content-Length": "0", "User-Agent": "saskatoon-outage-map (open-source front end)" },
     });
   } catch { res = null; }
   if (!res || !res.ok) {
@@ -197,7 +196,7 @@ async function parcels(mode, serial) {
   let r;
   try { r = await fetch("https://gisext.saskatoon.ca/arcgisod/rest/services/OD/LandSurface/MapServer/1/query", {
     method: "POST", body, signal: AbortSignal.timeout(10000),
-    headers: { "User-Agent": "Mozilla/5.0 (example.com/outages)" },
+    headers: { "User-Agent": "Mozilla/5.0 (saskatoon-outage-map)" },
   }); } catch { r = null; }
   if (!r || !r.ok) return json({ error: "parcel lookup unavailable" }, 502);
   const d = await r.json().catch(() => ({}));
@@ -607,10 +606,28 @@ async function stats(env) {
   } while (cursor);
   const done = [];
   let excluded = 0;
+  // Odds denominator: Saskatoon Light & Power customers inside the 1958
+  // franchise boundary only (SaskPower serves the rest of the city, and
+  // its feed carries no customer counts, so no whole-city odds exist).
+  // City annual report: 60,554 customers in 2015; ~65,000 is the current
+  // estimate. Last-24h window so the share stays meaningful as the
+  // archive grows (cumulative would double-count repeat customers).
+  const SLP_CUSTOMERS_EST = 65000;
+  const dayAgo = Date.now() - 86400000;
+  let archiveSince = null, last24Cases = 0, last24Affected = 0, stillOut = 0;
   const entries = [];
   for (let i = 0; i < keys.length; i += 50)
     entries.push(...await Promise.all(keys.slice(i, i + 50).map(k => env.REPORTS.get(k, "json").catch(() => null))));
   for (const e of entries) {
+    if (e && e.serial && Array.isArray(e.history) && e.history.length) {
+      if (e.firstSeen) archiveSince = archiveSince === null ? e.firstSeen : Math.min(archiveSince, e.firstSeen);
+      const start = parseOutTime(e.history[0].outTime) ?? e.firstSeen ?? e.history[0].ts;
+      if (start >= dayAgo) {
+        last24Cases++;
+        last24Affected += Math.max(...e.history.map(h => h.initCust || 0));
+        if (!e.restoredAt && !e.vanishedAt) stillOut += e.history[e.history.length - 1].curCust || 0;
+      }
+    }
     if (e && e.restoredAt && Array.isArray(e.history) && e.history.length && e.history[e.history.length-1].curCust === 0) {
       // Already restored when archiving first saw it: the true restore
       // moment is unknown, so it cannot count toward durations.
@@ -628,8 +645,13 @@ async function stats(env) {
     : durations.length % 2 ? durations[mid]
     : Math.round((durations[mid - 1] + durations[mid]) / 2);
   done.sort((a, b) => b.restoredAt - a.restoredAt);
+  const pct = (n) => Math.round(n / SLP_CUSTOMERS_EST * 100000) / 1000;
   const body = JSON.stringify({ restoredCases: done.length, excludedAlreadyRestored: excluded,
-    scannedCases: keys.length, truncated,
+    scannedCases: keys.length, truncated, archiveSince,
+    last24: { cases: last24Cases, customersAffected: last24Affected, customersStillOut: stillOut },
+    odds: { slpCustomersEstimate: SLP_CUSTOMERS_EST,
+      pctAffectedLast24: pct(last24Affected), pctUnaffectedLast24: Math.round((100 - pct(last24Affected)) * 1000) / 1000,
+      pctStillOut: pct(stillOut), pctHavePowerNow: Math.round((100 - pct(stillOut)) * 1000) / 1000 },
     medianDurationMin: median, cases: done.slice(0, 50) });
   const headers = { "Content-Type": "application/json", "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=300" };
   _memo.stats = { ts: Date.now(), body, headers };
@@ -987,10 +1009,10 @@ const PAGE = `<!doctype html>
     background:rgba(22,28,38,.92); border:1px solid rgba(255,255,255,.16); border-radius:999px;
     padding:.45rem 1rem; font-weight:600; transition:transform .18s ease; pointer-events:none; white-space:nowrap; }
   #pull-ind.show { transform:translateX(-50%) translateY(0); }
+  @media (max-width:760px){ #updated { display:none; } }
   @media (max-width:380px){
     header { padding:.45rem .6rem; gap:.15rem .55rem; }
     #logo-title { font-size:.92rem; }
-    #updated { display:none; }
     .stats { gap:.55rem !important; }
     .stat b { font-size:1rem; }
     .stat span { font-size:.6rem; letter-spacing:.03em; }
@@ -1073,6 +1095,7 @@ const PAGE = `<!doctype html>
            padding:1.2rem; width:min(480px, calc(100vw - 32px)); box-shadow:0 24px 80px rgba(0,0,0,.7); }
   dialog::backdrop { background:rgba(0,0,0,.6); backdrop-filter:blur(3px); }
   dialog h2 { margin:0 0 .8rem; font-size:1.1rem; }
+  #feedback-error { color:#f87171; margin:.5rem 0 0; }
   #reset-toast { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(30dvh + 72px); z-index:950;
     background:rgba(22,28,38,.88); backdrop-filter:blur(14px); color:var(--text);
     border:1px solid rgba(255,255,255,.14); border-radius:999px; padding:.55rem 1.1rem;
@@ -1211,7 +1234,7 @@ const PAGE = `<!doctype html>
     background:rgba(22,28,38,.85); backdrop-filter:blur(14px); color:var(--text);
     border:1px solid rgba(255,255,255,.14); border-radius:999px; padding:.4rem .8rem;
     font-size:.82rem; font-weight:600; min-height:40px; cursor:pointer; }
-  #legend-panel { display:none; position:absolute; top:112px; left:12px; z-index:950; max-width:min(240px,calc(100vw - 24px));
+  #legend-panel { display:none; position:absolute; top:112px; left:12px; z-index:850; /* under playbar: controls stay usable */ max-width:min(240px,calc(100vw - 24px)); max-height:calc(100dvh - 480px); min-height:120px; overflow-y:auto;
     background:rgba(18,22,30,.94); backdrop-filter:blur(14px); border:1px solid var(--line);
     border-radius:12px; padding:.6rem .85rem; font-size:.83rem; line-height:1.75; color:var(--text);
     box-shadow:0 8px 28px rgba(0,0,0,.5); }
@@ -1295,17 +1318,18 @@ const PAGE = `<!doctype html>
   </div>
   <div class="menu-wrap">
     <button id="report-btn" type="button" class="primary" hidden aria-haspopup="menu" aria-expanded="false">Report</button>
-    <div class="menu" id="report-menu" hidden>
-      <button data-report="out" type="button">Power is OFF here</button>
-      <button data-report="back" type="button">Power is ON here</button>
+    <div class="menu" id="report-menu" hidden role="menu">
+      <button data-report="out" type="button" role="menuitem">Power is OFF here</button>
+      <button data-report="back" type="button" role="menuitem">Power is ON here</button>
       <div class="menu-note" id="report-note">Uses your location, or the address you checked.</div>
     </div>
   </div>
   <div id="addr-result" hidden role="status" aria-live="polite"></div>
 <dialog id="feedback-dialog">
-  <form method="dialog" id="feedback-form">
+  <form id="feedback-form">
     <h2>How could this map be better?</h2>
     <textarea id="feedback-text" rows="5" maxlength="1000" placeholder="What confused you, what's missing, what broke…"></textarea>
+    <p id="feedback-error" hidden role="alert"></p>
     <div class="dialog-actions">
       <button type="button" id="feedback-cancel">Cancel</button>
       <button type="submit" class="primary">Send feedback</button>
@@ -1359,6 +1383,7 @@ const SHARE = (() => {
 })();
 let userCamera = false;      // URL carries lat/lng/z only for a hand-moved camera
 let pendingShareT = SHARE.mode === "current" ? SHARE.t : null;
+const pendingShareDeadline = Date.now() + 12000; // history/province settle or give up
 if (SHARE.cam){ map.setView([SHARE.cam.lat, SHARE.cam.lng], SHARE.cam.z); userCamera = true; }
 let _syncTimer = 0;
 function syncUrl(){
@@ -1514,8 +1539,11 @@ fetch("/outages/stats").then(r => r.ok ? r.json() : null).then(st => {
   if (!st || st.medianDurationMin == null || !st.restoredCases) return;
   const m = st.medianDurationMin;
   const dur = m >= 60 ? Math.floor(m/60) + "h" + (m%60 ? " " + (m%60) + "m" : "") : m + "m";
-  const txt = "Typical restore: " + dur + " · " + st.restoredCases +
+  let txt = "Typical restore: " + dur + " · " + st.restoredCases +
     (st.restoredCases === 1 ? " restored case" : " restored cases") + " archived";
+  if (st.odds && st.last24 && st.last24.cases)
+    txt += ". Last 24h touched ~" + st.odds.pctAffectedLast24 +
+      "% of Saskatoon Light & Power customers; ~" + st.odds.pctHavePowerNow + "% have power now.";
   document.querySelectorAll(".stats-note").forEach(el => { el.textContent = txt; el.hidden = false; });
 }).catch(() => {});
 legendBtn.onclick = (e) => {
@@ -1682,7 +1710,7 @@ function enrichAreaNames(cases){
         if (r.ok){
           const d = await r.json();
           const a = d && d.address || {};
-          areaCache[areaKey(c)] = a.neighbourhood || a.suburb || a.city_district || a.town || a.village || "";
+          areaCache[areaKey(c)] = (a.neighbourhood || a.suburb || a.city_district || a.town || a.village || "").replace(/Husdson/g, "Hudson");
           try { localStorage.setItem("areaNames", JSON.stringify(areaCache)); } catch {}
           const card = document.querySelector('.card[data-serial="' + c.serial + '"]');
           const meta = card && card.querySelector(".meta");
@@ -1904,7 +1932,7 @@ function updateHeaderCounts(){
   document.getElementById("s-affected").textContent = sched ? cityTotals.customersAffected.toLocaleString() : cityTotals.customersAffected.toLocaleString();
   document.getElementById("s-outages-l").textContent = sched ? "planned" : "outages";
   document.getElementById("s-still-l").textContent = sched ? "SaskPower areas" : "without power";
-  document.getElementById("s-affected-l").textContent = sched ? "city homes" : "affected";
+  document.getElementById("s-affected-l").textContent = sched ? "city homes" : (chronoActive ? "affected · live" : "affected");
   document.querySelector(".stat.hot").style.setProperty("--hot", sched ? "#60a5fa" : "#f87171");
 }
 // SaskPower state at playhead time, shared by chrono polygons and drawer
@@ -2006,7 +2034,7 @@ function refreshChronoProvinceCards(t){
     } else {
       color = "#f87171"; opacity = "";
       headline = "SaskPower outage · " + entry.region;
-      meta = esc(fmtNums(st.latest)) + "<br><i>SaskPower, updated " + esc(st.updated) + "</i>";
+      const nums = esc(fmtNums(st.latest)); meta = (nums ? nums + "<br>" : "") + "<i>SaskPower, updated " + esc(st.updated) + "</i>";
     }
     const html = '<h2><span class="dot c-' + color.slice(1) + '"></span>' + esc(headline) + "</h2>" +
       '<div class="meta">' + meta + "</div>";
@@ -2033,11 +2061,11 @@ function appendProvinceCards(){
     card.innerHTML = '<h2><span class="dot ' + (isPlanned ? "c-60a5fa" : "c-f87171") + '"></span>' +
       (isPlanned ? "Planned · " : "SaskPower outage · ") + esc(o.region) +
       (ps ? " · " + ps.homes + " homes" : "") + "</h2>" +
-      '<div class="meta">' + (ps ? ps.meta : esc(fmtNums(o.latest))) +
-      "<br><i>SaskPower, updated " + esc(o.updated) + "</i></div>";
+      '<div class="meta">' + (ps ? ps.meta + "<br>" : (fmtNums(o.latest) ? esc(fmtNums(o.latest)) + "<br>" : "")) +
+      "<i>SaskPower, updated " + esc(o.updated) + "</i></div>";
     card.onclick = () => {
       shrinkDrawerForCentering();
-      selectedSerial = null; selectedRegion = null;
+      selectedSerial = null; selectedRegion = o.region;
       document.querySelectorAll(".card.active").forEach(e=>e.classList.remove("active"));
       card.classList.add("active");
       scrollCardIntoList(card);
@@ -2065,6 +2093,7 @@ function tryFit(){
   if (cityLoadedMode !== mode || provinceLoadedMode !== mode) return;
   fittedOnce = true;
   (window._fittedModes = window._fittedModes || {})[mode] = true;
+  if (checkedPoint){ centerPoint(checkedPoint.lat, checkedPoint.lng, 15); return; }
   // Initial view = whole map: every active polygon/case in frame, plus the
   // visitor's cf-location point when in Saskatchewan (location informs the
   // fit, never crops it). Cropped polygons read as a rendering bug.
@@ -2120,7 +2149,7 @@ document.getElementById("reset-toast").onclick = () => { clearAddressForNavigati
 
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   pendingShareT = null;
-  mode = b.dataset.mode; fittedOnce = !!(window._fittedModes && window._fittedModes[mode]);
+  mode = b.dataset.mode; fittedOnce = false; // refit per switch: returning to Current must not keep Scheduled province framing
   document.body.classList.toggle("scheduled", mode === "scheduled");
   sheet.classList.remove("collapsed","expanded");
   document.getElementById("list").style.maxHeight = ""; drawerState = "peek";
@@ -2275,7 +2304,7 @@ function toggleMenu(id){
   document.getElementById("report-btn").setAttribute("aria-expanded", !document.getElementById("report-menu").hidden);
   
 }
-document.getElementById("report-btn").onclick = () => { map.closePopup(); toggleMenu("report-menu"); };
+document.getElementById("report-btn").onclick = () => { map.closePopup(); toggleMenu("report-menu"); if (!document.getElementById("report-menu").hidden) document.querySelector("#report-menu [data-report]")?.focus(); };
 
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
@@ -2325,15 +2354,18 @@ fbDialog.addEventListener("click", (e) => {
 document.getElementById("feedback-form").onsubmit = async (e) => {
   e.preventDefault();
   const text = document.getElementById("feedback-text").value.trim();
-  if (text.length < 3) return;
+  const fbErr = document.getElementById("feedback-error");
+  if (text.length < 3){ fbErr.textContent = "Add a few words first."; fbErr.hidden = false;
+    document.getElementById("feedback-text").focus(); return; }
+  fbErr.hidden = true;
   try {
     const r = await fetch("/outages/feedback", { method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({ text }) });
     const d = await r.json().catch(() => ({}));
     if (r.ok){ fbDialog.close(); document.getElementById("feedback-text").value = "";
       setVerdict("ok", "Feedback received — thank you."); }
-    else setVerdict("warn", esc(d.error || "Feedback failed — your text is kept, try again"));
-  } catch { setVerdict("warn", "Feedback failed — your text is kept, try again"); }
+    else { fbErr.textContent = d.error || "Feedback failed — your text is kept, try again"; fbErr.hidden = false; }
+  } catch { fbErr.textContent = "Feedback failed — your text is kept, try again"; fbErr.hidden = false; }
 };
 const sheet = document.getElementById("sheet");
 const handle = document.getElementById("handle");
@@ -2442,7 +2474,10 @@ handle.addEventListener("keydown", (e) => {
 });
 function positionPlaybar(){
   const bar = document.getElementById("playbar");
-  if (window.innerWidth > 760){ bar.style.bottom = ""; return; }
+  const attr = document.querySelector(".leaflet-bottom.leaflet-right");
+  if (window.innerWidth > 760){ bar.style.bottom = ""; if (attr) attr.style.bottom = ""; return; }
+  if (attr) attr.style.bottom = (sheet.getBoundingClientRect().height +
+    (bar.hidden ? 8 : bar.getBoundingClientRect().height + 20)) + "px";
   // Sit just above the drawer whatever height it is: never buried under an
   // expanded sheet, never floating mid-map when collapsed.
   bar.style.bottom = (sheet.getBoundingClientRect().height + 12) + "px";
@@ -2586,16 +2621,21 @@ function buildTimeline(){
   // Shared ?t= link: land on the last change at or before that moment,
   // once the timeline is real. No timeline (nothing to scrub) drops it.
   if (pendingShareT){
+    // Timeline builds in stages (city, then history, then province).
+    // Consuming ?t= on the first partial build landed links hours early
+    // and rewrote the URL to the wrong moment. Re-apply on every build
+    // until all sources settle (or the deadline), syncing only then.
+    const settled = !!(historyBySerial && provHistory && provinceLoadedMode === mode) ||
+      Date.now() > pendingShareDeadline;
     if (timeline.length >= 2){
       const target = pendingShareT * 1000;
-      pendingShareT = null;
       let idx = 0;
-      timeline.forEach((ev, i) => { if (ev.t <= target) idx = i; });
+      timeline.forEach((ev, i) => { if (ev.t <= target + 999) idx = i; }); // ?t= is whole seconds; event ms must not drop same-second stops
       range.value = idx;
       enterChrono();
       updatePlayLabel();
-      syncUrl();
-    } else if (cityLoadedMode === "current"){
+      if (settled){ pendingShareT = null; syncUrl(); }
+    } else if (settled && cityLoadedMode === "current"){
       pendingShareT = null;
       scheduleSyncUrl();
     }
@@ -2775,6 +2815,7 @@ function enterChrono(){
   if (map.hasLayer(layer)) map.removeLayer(layer);
   if (map.hasLayer(provinceLayer)) map.removeLayer(provinceLayer);
   syncReportVisibility();
+  document.getElementById("addr-result").hidden = true; // live verdict is stale at a past playhead
   if (!map.hasLayer(chronoLayer)) chronoLayer.addTo(map);
   ensureHistory(); ensureProvHistory();
   document.getElementById("s-affected-l").textContent = "affected · live";
@@ -2792,6 +2833,7 @@ function exitChrono(reload = true){
   if (!map.hasLayer(layer)) layer.addTo(map);
   if (provinceData && provinceLoadedMode === mode && !map.hasLayer(provinceLayer)) provinceLayer.addTo(map);
   syncReportVisibility();
+  if (was && checkedPoint) showVerdict(checkedPoint.lat, checkedPoint.lng, checkedLabel || null);
 }
 // Drawer follows the playhead: smooth-scroll the list (never the page) to
 // the card for the event at the playhead, unless the user just scrolled
@@ -2850,7 +2892,8 @@ function updatePlayLabel(){
   } else if (ev){
     lbl.textContent = playTime(ev.t) +
       (ev.kind === "prov-restored" ? " · SaskPower restored"
-       : ev.kind === "restored" ? " · restored" : " · " + (ev.count ?? ev.c.curCust).toLocaleString() + " out");
+       : ev.kind === "restored" ? " · restored"
+       : " · " + (ev.count ?? ev.c.curCust).toLocaleString() + " homes here");
   } else lbl.textContent = "";
   range.style.setProperty("--pct", (+range.max ? (+range.value / +range.max * 100) : 100) + "%");
   range.setAttribute("aria-valuetext", lbl.textContent || "Live");
@@ -2900,7 +2943,7 @@ document.getElementById("list").addEventListener("scroll", () => {
       if (d < bestDist){ bestDist = d; best = el; }
     });
     if (!best || best === window._scrollBest) return;
-    if (window._scrollBest) window._scrollBest.classList.remove("active");
+    document.querySelectorAll(".card.active").forEach(el => el.classList.remove("active"));
     best.classList.add("active");
     const prevSerial = window._scrollBest && window._scrollBest.dataset.serial;
     window._scrollBest = best;
@@ -2982,8 +3025,8 @@ addrInput.addEventListener("input", () => {
       const seen = new Set(), rows = [];
       for (const h of hits || []){
         const label = (h.display_name || "").split(",").slice(0, 3).join(",").trim();
-        if (!label || seen.has(label)) continue;
-        seen.add(label); rows.push({ label, h });
+        if (!label || seen.has(label.toLowerCase())) continue;
+        seen.add(label.toLowerCase()); rows.push({ label, h });
         if (rows.length >= 4) break;
       }
       if (!rows.length){ hideSuggest(); return; }
@@ -3084,6 +3127,7 @@ document.getElementById("addr-locate").onclick = () => {
         checkedQuery = short; checkedLabel = short;
         document.getElementById("report-note").innerHTML = "Reporting for <b>" + esc(short) + "</b>";
         syncReportVisibility();
+        if (!chronoActive) showVerdict(lat, lng, short);
       }
     } catch {}
   }, () => {
@@ -3124,6 +3168,7 @@ map.on("contextmenu", async (e) => {
       checkedQuery = short; checkedLabel = short;
       document.getElementById("report-note").innerHTML = "Reporting for <b>" + esc(short) + "</b>";
       syncReportVisibility();
+      if (!chronoActive) showVerdict(lat, lng, short);
     }
   } catch {}
 });let suppressLogoClick = false;
@@ -3178,6 +3223,7 @@ document.getElementById("auto").onclick = (e) => {
   const on = e.currentTarget.getAttribute("aria-pressed") !== "true";
   e.currentTarget.setAttribute("aria-pressed", on);
   e.currentTarget.title = on ? "Auto-update on — tap to pause" : "Auto-update off — tap to resume";
+  e.currentTarget.setAttribute("aria-label", on ? "Auto-update on, tap to pause" : "Auto-update paused, tap to resume");
   clearTimeout(autoTimer);
   if (on){ load(); loadProvince().catch(()=>{}); scheduleAuto(); }
 };
