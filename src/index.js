@@ -616,7 +616,7 @@ const PAGE = `<!doctype html>
     <button id="play-next" class="play-nav" type="button" aria-label="Next change"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.5 5H18v14h-2.5zM4 5v14l10.5-7z"/></svg></button>
     <input id="play-range" type="range" min="0" max="100" value="100" aria-label="Timeline">
     <span id="play-label"></span>
-    <button id="play-live" type="button" hidden>● Back to live</button>
+    <button id="play-live" type="button" aria-label="Back to live">● Live</button>
   </div>
   <button id="legend-btn" type="button" aria-expanded="false" aria-controls="legend-panel">Legend</button>
   <div id="legend-panel" role="note" aria-label="Map legend"></div>
@@ -1020,52 +1020,160 @@ function showToast(msg){
 let timeline = [], playTimer = null;
 const PLAY_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>';
 const PAUSE_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>';
+// Chronological view: changed polygons (restored green, re-outed red,
+// partially-restored pockets) are shown ONLY here, coloured as they were at
+// the playhead time. Current view never draws them (see currentPairs).
+function ensureHistory(){
+  if (historyBySerial || historyPromise) return historyPromise;
+  historyPromise = (async () => {
+    const out = {};
+    await Promise.all((lastCases||[]).map(async (c) => {
+      try {
+        const r = await fetch("/outages/history?serial=" + encodeURIComponent(c.serial));
+        if (r.ok){ const d = await r.json(); if (Array.isArray(d.history)) out[c.serial] = d.history; }
+      } catch {}
+    }));
+    historyBySerial = out;
+    buildTimeline(); // rebuild with real change events; playhead time preserved
+  })();
+  return historyPromise;
+}
 function buildTimeline(){
   const range = document.getElementById("play-range");
+  const bar = document.getElementById("playbar");
+  if (mode !== "current"){ // timeline is the current-outage chronology only
+    timeline = []; bar.hidden = true; return;
+  }
   const prevValue = +range.value, prevMax = +range.max;
+  const prevT = timeline[prevValue] ? timeline[prevValue].t : null;
   const wasAtEnd = prevMax === 0 || prevValue >= prevMax;
   timeline = [];
   for (const c of (lastCases||[])){
-    // parseCityTime returns a Date; Number.isFinite(Date) is always false,
-    // which kept the timeline empty and the playbar permanently hidden.
+    if (c.status === "scheduled" || c.status === "planned") continue;
     const t = parseCityTime(c.outTime).getTime();
-    if (Number.isFinite(t)) timeline.push({ t, c, kind:"out" });
-    // Chronological changes matter: a case that went bad -> good shows its
-    // restoration too (and a later re-outage arrives as a new out event).
-    if (c.curCust === 0 && c.restoreTime){
+    if (Number.isFinite(t)) timeline.push({ t, c, kind:"out", count: c.initCust || c.curCust });
+    const hist = historyBySerial && historyBySerial[c.serial];
+    if (hist && hist.length){
+      // Archived snapshots give every real change: red->green restorations,
+      // green->red re-outages, and partial drops, at their observed times.
+      for (let i = 1; i < hist.length; i++){
+        if (hist[i].curCust === hist[i-1].curCust) continue;
+        timeline.push({ t: hist[i].ts, c,
+          kind: hist[i].curCust === 0 ? "restored" : "change", count: hist[i].curCust });
+      }
+    } else if (c.curCust === 0 && c.restoreTime){
       const rt = parseCityTime(c.restoreTime).getTime();
       if (Number.isFinite(rt) && rt > t && rt <= Date.now())
-        timeline.push({ t: rt, c, kind:"restored" });
+        timeline.push({ t: rt, c, kind:"restored", count: 0 });
     }
   }
   timeline.sort((a,b)=>a.t-b.t);
-  const bar = document.getElementById("playbar");
   bar.hidden = timeline.length < 2;
   range.max = Math.max(0, timeline.length-1);
-  // A 60s refresh must not teleport the playhead: keep position unless the
-  // user was parked at the live end (or playback is running).
-  range.value = (wasAtEnd && !playTimer) ? range.max : Math.min(prevValue, +range.max);
+  // Refresh/history arrival must not teleport the playhead: live stays at the
+  // end, chronological stays at the same moment in time.
+  if (wasAtEnd && !playTimer) range.value = range.max;
+  else if (prevT !== null){
+    let idx = 0;
+    timeline.forEach((ev,i)=>{ if (ev.t <= prevT) idx = i; });
+    range.value = idx;
+  } else range.value = Math.min(prevValue, +range.max);
   updatePlayLabel();
   positionPlaybar();
 }
-function updatePlayLabel(moveCam){
-  const i = +document.getElementById("play-range").value;
-  const ev = timeline[i];
-  document.getElementById("play-label").textContent = ev
-    ? new Date(ev.t).toLocaleString("en-CA",{timeZone:"America/Regina",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}) +
-      (ev.kind === "restored" ? " · restored" : " · " + ev.c.curCust.toLocaleString() + " out")
-    : "";
-  document.querySelectorAll(".card").forEach(el=>el.classList.toggle("active", ev && el.dataset.serial===ev.c.serial));
-  // Prev/next disable at the ends; the live chip appears only when the
-  // playhead is parked in the past.
+// State of one case at time t: null before it went out, else its rings with
+// the colour they had then. Geometry is the latest snapshot (the feed gives
+// no historical shapes); counts/colours come from archive + out/restore times.
+function stateAt(c, t){
+  if (c.status === "scheduled" || c.status === "planned") return null;
+  const outT = parseCityTime(c.outTime).getTime();
+  if (!Number.isFinite(outT) || t < outT) return null;
+  const pairs = ringPairs(c);
+  const hist = historyBySerial && historyBySerial[c.serial];
+  let count = null;
+  if (hist) for (const h of hist){ if (h.ts <= t) count = h.curCust; else break; }
+  if (count === null){
+    if (hist && hist.length) count = c.initCust || c.curCust; // before archiving began
+    else {
+      const rt = c.curCust === 0 && c.restoreTime ? parseCityTime(c.restoreTime).getTime() : NaN;
+      count = Number.isFinite(rt) && t >= rt ? 0 : (c.curCust > 0 ? c.curCust : (c.initCust || 0));
+    }
+  }
+  if (count === 0) return pairs.map(p => ({ ...p, color:"#4ade80", out:false, count }));
+  const partial = count < (c.initCust || count);
+  const allRestoredRings = pairs.length && pairs.every(p => p.t === "1");
+  return pairs.map(p => {
+    const restoredPart = partial && p.t === "1" && !allRestoredRings;
+    return { ...p, count, out: !restoredPart,
+      color: restoredPart ? "#4ade80" : p.t === "2" ? "#f87171"
+        : c.status === "unverified" ? "#c084fc" : "#f87171" };
+  });
+}
+function renderChrono(){
+  const ev = timeline[+document.getElementById("play-range").value];
+  chronoLayer.clearLayers();
+  if (!ev) return;
+  const when = new Date(ev.t).toLocaleString("en-CA",
+    { timeZone:"America/Regina", month:"short", day:"numeric", hour:"numeric", minute:"2-digit" });
+  for (const c of (lastCases||[])){
+    const st = stateAt(c, ev.t);
+    if (!st) continue;
+    const hl = c.serial === ev.c.serial;
+    const count = st.length ? st[0].count : 0;
+    const popup = "<b>" + (count > 0 ? count.toLocaleString() + " homes without power" : "Power restored") +
+      "</b><br>" + when + "<br>Out since " + fmtTime(c.outTime);
+    if (!st.length){
+      if (Number.isFinite(c.lat) && Number.isFinite(c.lng))
+        L.circleMarker([c.lat,c.lng], { radius:9, weight: hl?4:2,
+          color: count > 0 ? "#f87171" : "#4ade80",
+          fillColor: count > 0 ? "#f87171" : "#4ade80", fillOpacity:.5 })
+          .bindPopup(popup).addTo(chronoLayer);
+      continue;
+    }
+    for (const p of st)
+      L.polygon(p.ring, { color:p.color, weight: hl ? 4 : p.out ? 2.5 : 1.5,
+        fillColor:p.color, fillOpacity: p.out ? .32 : .14, opacity: p.out ? .95 : .65 })
+        .bindPopup(popup).addTo(chronoLayer);
+  }
+}
+function enterChrono(){
+  if (mode !== "current") return;
+  chronoActive = true;
+  if (map.hasLayer(layer)) map.removeLayer(layer);
+  if (map.hasLayer(provinceLayer)) map.removeLayer(provinceLayer);
+  if (typeof reportLayer !== "undefined" && map.hasLayer(reportLayer)) map.removeLayer(reportLayer);
+  if (!map.hasLayer(chronoLayer)) chronoLayer.addTo(map);
+  ensureHistory();
+  renderChrono();
+}
+function exitChrono(){
+  chronoActive = false;
+  chronoLayer.clearLayers();
+  if (map.hasLayer(chronoLayer)) map.removeLayer(chronoLayer);
+  if (!map.hasLayer(layer)) layer.addTo(map);
+  if (provinceData && !map.hasLayer(provinceLayer)) provinceLayer.addTo(map);
+  if (typeof reportLayer !== "undefined" && !map.hasLayer(reportLayer)) reportLayer.addTo(map);
+}
+function updatePlayLabel(){
   const range = document.getElementById("play-range");
+  const i = +range.value;
+  const ev = timeline[i];
+  document.getElementById("play-label").textContent = !chronoActive ? "Live"
+    : ev ? new Date(ev.t).toLocaleString("en-CA",{timeZone:"America/Regina",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}) +
+        (ev.kind === "restored" ? " · restored" : " · " + (ev.count ?? ev.c.curCust).toLocaleString() + " out")
+    : "";
+  document.querySelectorAll(".card").forEach(el =>
+    el.classList.toggle("active", chronoActive && !!ev && el.dataset.serial === ev.c.serial));
   document.getElementById("play-prev").disabled = i <= 0;
   document.getElementById("play-next").disabled = i >= +range.max;
-  document.getElementById("play-live").hidden = i >= +range.max;
+  // Back-to-live shows whenever the chronological view is on screen, even at
+  // the final change, so the last restored state can be seen before exiting.
+  const lv=document.getElementById("play-live"); lv.style.color=chronoActive?"#f87171":"#4ade80"; lv.style.borderColor=chronoActive?"rgba(248,113,113,.55)":"rgba(74,222,128,.55)"; lv.style.background=chronoActive?"rgba(248,113,113,.16)":"rgba(74,222,128,.16)";
+  if (chronoActive) renderChrono();
 }
-// Scrubbing updates label/highlight per pixel; the camera moves once, on release.
-document.getElementById("play-range").addEventListener("input", () => updatePlayLabel(false));
-document.getElementById("play-range").addEventListener("change", () => updatePlayLabel(true));
+// Scrubbing enters the chronological view; the camera never moves.
+document.getElementById("play-range").addEventListener("input", () => { enterChrono(); updatePlayLabel(); });
+document.getElementById("play-range").addEventListener("change", () => { enterChrono(); updatePlayLabel(); });
 // Scrolling the drawer highlights the polygon for the card at the top:
 // swipe through the list, swipe through the outages in time order.
 let listScrollRaf = null;
@@ -1094,7 +1202,7 @@ function stepTimeline(delta){
   stopPlayback();
   const range = document.getElementById("play-range");
   range.value = Math.max(0, Math.min(+range.max, +range.value + delta));
-  updatePlayLabel(false);
+  enterChrono(); updatePlayLabel();
 }
 document.getElementById("play-prev").onclick = () => stepTimeline(-1);
 document.getElementById("play-next").onclick = () => stepTimeline(1);
@@ -1102,17 +1210,18 @@ document.getElementById("play-live").onclick = () => {
   stopPlayback();
   const range = document.getElementById("play-range");
   range.value = range.max;
-  updatePlayLabel(false);
+  exitChrono(); updatePlayLabel();
 };
 document.getElementById("play-btn").onclick = (e) => {
-  if (playTimer){ clearInterval(playTimer); playTimer = null; e.currentTarget.innerHTML = PLAY_SVG; return; }
-  e.currentTarget.innerHTML = PAUSE_SVG;
+  if (playTimer){ stopPlayback(); return; }
   const range = document.getElementById("play-range");
   if (+range.value >= +range.max) range.value = 0;
+  enterChrono(); updatePlayLabel();
+  e.currentTarget.innerHTML = PAUSE_SVG;
   playTimer = setInterval(() => {
-    range.value = +range.value + 1; updatePlayLabel(true);
-    if (+range.value >= +range.max){ clearInterval(playTimer); playTimer = null;
-      document.getElementById("play-btn").innerHTML = PLAY_SVG; }
+    if (+range.value >= +range.max){ stopPlayback(); return; }
+    range.value = +range.value + 1; updatePlayLabel();
+    if (+range.value >= +range.max) stopPlayback(); // park on final change; Live exits
   }, 1400);
 };
 function tickUpdated(){
