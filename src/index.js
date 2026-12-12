@@ -914,6 +914,22 @@ function pointInPolygon(lat, lng, poly){
 
 let provinceLayer = L.layerGroup();
 let provinceData = null;
+
+// SaskPower planned text is a verbatim paragraph ("A planned outage is
+// scheduled for Dec 15 at 1:00 PM until Dec 15 at 4:00 PM. Number of
+// customers affected: 3065, outage reason: System Improvement.") — parse
+// it down to the facts, numbers formatted. Fallback: formatted original.
+function fmtNums(t){ return String(t).replace(/\\b\\d{4,}\\b/g, n => (+n).toLocaleString()); }
+function plannedSummary(o){
+  const m = /scheduled for (.+?) until (.+?)\\.\\s*Number of customers affected:\\s*([\\d,]+)(?:,\\s*outage reason:\\s*(.+?))?\\.?\\s*$/i.exec(o.latest || "");
+  if (!m) return null;
+  const start = m[1].replace(" at ", " "), endFull = m[2].replace(" at ", " ");
+  const endDay = endFull.replace(/\\s+\\d{1,2}:\\d{2}\\s*[AP]M$/i, "");
+  const end = start.startsWith(endDay) ? endFull.slice(endDay.length).trim() : endFull;
+  return { homes: (+m[3].replace(/,/g,"")).toLocaleString(),
+    meta: "Starts <b>" + esc(start) + "</b> · ends <b>" + esc(end) + "</b>" +
+      (m[4] ? " · " + esc(m[4].trim()) : "") };
+}
 async function loadProvince(fly){
   const seq = ++provinceSeq, modeAtStart = mode;
   let d;
@@ -934,7 +950,10 @@ async function loadProvince(fly){
       dashArray:"5 4", opacity:.75, fillColor: planned ? "#60a5fa" : "#f87171", fillOpacity: planned ? .10 : .07 });
     provPoly._baseFill = planned ? .10 : .07;
     provPoly
-      .bindPopup("<b>" + esc(o.region) + "</b><br>" + esc(o.latest) + "<br><i>SaskPower, updated " + esc(o.updated) + "</i>")
+      .bindPopup((() => { const ps = planned ? plannedSummary(o) : null;
+        return "<b>" + esc(o.region) + "</b>" + (ps ? " · " + ps.homes + " homes<br>" + ps.meta
+          : "<br>" + esc(fmtNums(o.latest))) +
+          "<br><i>SaskPower, updated " + esc(o.updated) + "</i>"; })())
       .addTo(provinceLayer);
     bounds.push(...poly);
     }
@@ -1067,8 +1086,11 @@ function appendProvinceCards(){
   for (const o of provinceShown){
     const card = document.createElement("article");
     card.className = "card province-card"; card.style.borderLeftColor = "#60a5fa";
-    card.innerHTML = '<h2><span class="dot c-60a5fa"></span>Planned · ' + esc(o.region) + "</h2>" +
-      '<div class="meta">' + esc(o.latest) + "<br><i>SaskPower, updated " + esc(o.updated) + "</i></div>";
+    const ps = plannedSummary(o);
+    card.innerHTML = '<h2><span class="dot c-60a5fa"></span>Planned · ' + esc(o.region) +
+      (ps ? " · " + ps.homes + " homes" : "") + "</h2>" +
+      '<div class="meta">' + (ps ? ps.meta : esc(fmtNums(o.latest))) +
+      "<br><i>SaskPower, updated " + esc(o.updated) + "</i></div>";
     card.onclick = () => {
       document.querySelectorAll(".card.active").forEach(e=>e.classList.remove("active"));
       card.classList.add("active");
@@ -1453,11 +1475,12 @@ function buildTimeline(){
 // State of one case at time t: null before it went out, else its rings with
 // the colour they had then. Geometry is the latest snapshot (the feed gives
 // no historical shapes); counts/colours come from archive + out/restore times.
-function stateAt(c, t){
-  if (c.status === "scheduled" || c.status === "planned") return null;
+
+// Homes out for one case at time t (null = not out yet). Same source the
+// chronological polygons use, so drawer cards and map always agree.
+function countAt(c, t){
   const outT = parseCityTime(c.outTime).getTime();
   if (!Number.isFinite(outT) || t < outT) return null;
-  const pairs = ringPairs(c);
   const hist = historyBySerial && historyBySerial[c.serial];
   let count = null;
   if (hist) for (const h of hist){ if (h.ts <= t) count = h.curCust; else break; }
@@ -1468,6 +1491,46 @@ function stateAt(c, t){
       count = Number.isFinite(rt) && t >= rt ? 0 : (c.curCust > 0 ? c.curCust : (c.initCust || 0));
     }
   }
+  return count;
+}
+// Drawer cards rewind with the playhead: headline/dot/border/opacity show
+// the state AT that moment, not the final state. Updated in place (only
+// when the text actually changes) so scroll position never jitters.
+function refreshChronoCards(t){
+  for (const c of (lastCases||[])){
+    if (c.status === "scheduled" || c.status === "planned") continue;
+    const card = document.querySelector('.card[data-serial="' + c.serial + '"]');
+    if (!card) continue;
+    const count = countAt(c, t);
+    let color, headline, meta, opacity;
+    if (count === null){
+      color = "#fbbf24"; opacity = "0.45";
+      headline = "Not out yet";
+      meta = 'Goes out <b>' + fmtTime(c.outTime) + "</b>";
+    } else if (count > 0){
+      color = c.status === "unverified" ? "#c084fc" : "#f87171"; opacity = "";
+      headline = count.toLocaleString() + " homes without power";
+      meta = 'Out since <b>' + fmtTime(c.outTime) + "</b>" +
+        (c.initCust > count ? " · of " + c.initCust.toLocaleString() + " affected" : "") +
+        (c.cause && c.cause.toLowerCase() !== "unknown" ? " · cause: " + esc(c.cause) : "");
+    } else {
+      color = "#4ade80"; opacity = "0.55";
+      headline = "Power restored";
+      meta = 'Was out from <b>' + fmtTime(c.outTime) + "</b>";
+    }
+    const html = '<h2><span class="dot c-' + color.slice(1) + '"></span>' + headline + "</h2>" +
+      '<div class="meta">' + meta + "</div>";
+    if (card._chronoHtml !== html){ card._chronoHtml = html; card.innerHTML = html; }
+    card.style.borderLeftColor = color;
+    card.style.opacity = opacity;
+  }
+}
+function stateAt(c, t){
+  if (c.status === "scheduled" || c.status === "planned") return null;
+  const outT = parseCityTime(c.outTime).getTime();
+  if (!Number.isFinite(outT) || t < outT) return null;
+  const pairs = ringPairs(c);
+  const count = countAt(c, t);
   if (count === 0) return pairs.map(p => ({ ...p, color:"#4ade80", out:false, count }));
   const partial = count < (c.initCust || count);
   const allRestoredRings = pairs.length && pairs.every(p => p.t === "1");
@@ -1482,6 +1545,7 @@ function renderChrono(){
   const ev = timeline[+document.getElementById("play-range").value];
   chronoLayer.clearLayers();
   if (!ev) return;
+  refreshChronoCards(ev.t);
   const when = new Date(ev.t).toLocaleString("en-CA",
     { timeZone:"America/Regina", month:"short", day:"numeric", hour:"numeric", minute:"2-digit" });
   for (const c of (lastCases||[])){
