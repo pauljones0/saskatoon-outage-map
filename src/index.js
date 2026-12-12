@@ -170,6 +170,13 @@ async function submitReport(request, env) {
     { expirationTtl: grief ? 960 : 660 });
   await env.REPORTS.put("report:" + hash,
     JSON.stringify({ lat, lng, kind, ts: now }), { expirationTtl: 21600 });
+  // Single index key so listing is 1 KV read, not list + N gets.
+  try {
+    const idx = (await env.REPORTS.get("reports:index", "json")) || [];
+    const kept = idx.filter(r => r.hash !== hash && now - r.ts < 21600000);
+    kept.push({ hash, lat, lng, kind, ts: now });
+    await env.REPORTS.put("reports:index", JSON.stringify(kept.slice(-500)), { expirationTtl: 21600 });
+  } catch {}
   delete _memo.reports;
   return json({ ok: true });
 }
@@ -202,16 +209,44 @@ async function province() {
 }
 async function listReports(env) {
   const hit = _memo.reports; if (hit && Date.now()-hit.ts < 30000) return new Response(hit.body, { headers: hit.headers });
-  const list = await env.REPORTS.list({ prefix: "report:", limit: 500 });
-  const reports = [];
-  for (const k of list.keys) {
-    const v = await env.REPORTS.get(k.name);
-    if (v) reports.push(JSON.parse(v));
+  let reports = null;
+  const idx = await env.REPORTS.get("reports:index", "json");
+  if (Array.isArray(idx)) {
+    reports = idx.filter(r => Date.now() - r.ts < 21600000)
+      .map(({ hash, ...r }) => r);
+  } else {
+    // One-time fallback for reports stored before the index existed.
+    const list = await env.REPORTS.list({ prefix: "report:", limit: 500 });
+    reports = [];
+    const backfill = [];
+    for (const k of list.keys) {
+      const v = await env.REPORTS.get(k.name);
+      if (v) { const r = JSON.parse(v); reports.push(r); backfill.push({ hash: k.name.slice(7), ...r }); }
+    }
+    try { await env.REPORTS.put("reports:index", JSON.stringify(backfill), { expirationTtl: 21600 }); } catch {}
   }
   const rbody = JSON.stringify({ reports: reports.sort((a, b) => b.ts - a.ts) });
   const rheaders = { "Content-Type": "application/json", "Cache-Control": "public, max-age=0, s-maxage=30" };
   _memo.reports = { ts: Date.now(), body: rbody, headers: rheaders };
   return new Response(rbody, { headers: rheaders });
+}
+async function geocode(url) {
+  const ua = { "User-Agent": "SaskatchewanOutages/1.0 (https://example.com/outages)" };
+  const q = (url.searchParams.get("q") || "").trim().slice(0, 200);
+  let upstream;
+  if (q) {
+    upstream = "https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" +
+      encodeURIComponent(q + ", Saskatchewan");
+  } else {
+    const lat = +url.searchParams.get("lat"), lng = +url.searchParams.get("lng");
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < 49 || lat > 60 || lng < -110 || lng > -101)
+      return json({ error: "bad coordinates" }, 400);
+    upstream = "https://nominatim.openstreetmap.org/reverse?format=json&lat=" + lat + "&lon=" + lng;
+  }
+  const r = await fetch(upstream, { headers: ua, cf: { cacheTtl: 86400, cacheEverything: true } });
+  if (!r.ok) return json({ error: "geocoder unavailable" }, 502);
+  return new Response(await r.text(), { headers: {
+    "Content-Type": "application/json", "Cache-Control": "public, max-age=86400, s-maxage=86400" } });
 }
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json" } });
@@ -319,6 +354,7 @@ export default {
       return submitReport(request, env);
     }
     if (url.pathname === "/outages/reports") return listReports(env);
+    if (url.pathname === "/outages/geocode") return geocode(url);
     if (url.pathname === "/outages/feedback" && request.method === "POST") {
       const sfs = request.headers.get("Sec-Fetch-Site");
       if (sfs && sfs !== "same-origin") return new Response("forbidden", { status: 403 });
@@ -345,6 +381,7 @@ export default {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "public, max-age=0, s-maxage=300",
           "X-Robots-Tag": "noindex, nofollow", "X-Frame-Options": "DENY", "Permissions-Policy": "geolocation=(self)",
+          "Content-Security-Policy": "default-src 'self'; script-src 'self' https://unpkg.com 'unsafe-inline'; style-src 'self' https://unpkg.com 'unsafe-inline'; img-src 'self' data: https://server.arcgisonline.com https://unpkg.com; connect-src 'self'; font-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
         },
       });
     }
@@ -372,7 +409,7 @@ const PAGE = `<!doctype html>
 <link rel="preconnect" href="https://server.arcgisonline.com">
 <meta name="robots" content="noindex, nofollow">
 <title>Saskatchewan Outages</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 <style>
   :root { color-scheme: dark; --bg:#0c0f14; --panel:#12161e; --line:#232b38; --text:#e8ecf2; --dim:#8d99ab; }
   * { box-sizing:border-box; }
@@ -624,7 +661,7 @@ const PAGE = `<!doctype html>
   <section id="map" aria-label="Outage map"></section>
 </main>
 
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <script>
 const CF_LOC = __CF_LOC__;
 const _cfInSK = CF_LOC.lat && +CF_LOC.lat > 49 && +CF_LOC.lat < 60 && +CF_LOC.lng > -110 && +CF_LOC.lng < -101;
@@ -877,8 +914,7 @@ document.getElementById("addr-form").onsubmit = async (e) => {
   if (!q) return;
   out.hidden = false; out.textContent = "Looking up…";
   try {
-    const r = await fetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" +
-      encodeURIComponent(q + ", Saskatchewan"));
+    const r = await fetch("/outages/geocode?q=" + encodeURIComponent(q));
     const hits = await r.json();
     if (!hits.length){ checkedPoint = null; document.getElementById("report-btn").hidden = true; out.textContent = "Address not found."; return; }
     const lat = +hits[0].lat, lng = +hits[0].lon;
@@ -1265,7 +1301,7 @@ map.on("contextmenu", async (e) => {
     .bindPopup("📍 Pin dropped — tap Report for this spot").openPopup();
   showToast("📍 Pin dropped — tap Report for this spot");
   try {
-    const r = await fetch("https://nominatim.openstreetmap.org/reverse?format=json&lat=" + lat + "&lon=" + lng);
+    const r = await fetch("/outages/geocode?lat=" + lat + "&lng=" + lng);
     const d = await r.json();
     if (d.display_name && !document.getElementById("addr").value.trim()) document.getElementById("addr").value = d.display_name.split(",").slice(0,2).join(",");
   } catch {}
