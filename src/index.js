@@ -183,9 +183,9 @@ async function province() {
     const coords = (m[1].match(/<coordinates>([\s\S]*?)<\/coordinates>/) || [])[1] || "";
     const pts = coords.trim().split(/\s+/).map(p => { const [lng, lat] = p.split(",").map(Number); return [lat, lng]; })
       .filter(p => Number.isFinite(p[0]));
-    if (pts.length >= 3) (polys[name] = polys[name] || []).push(pts.filter((_, i) => i % 3 === 0));
+    if (pts.length >= 3) (polys[name] = polys[name] || []).push(pts.length > 60 ? pts.filter((_, i) => i % 3 === 0) : pts);
   }
-  const outages = (j.Outages || []).map(o => ({
+  const seen = new Set(); const outages = (j.Outages || []).filter(o => !seen.has(o.Region) && seen.add(o.Region)).map(o => ({
     id: o.OutageId, region: o.Region, planned: o.Planned,
     latest: o.Alerts && o.Alerts[0] ? o.Alerts[0].Message.trim() : "",
     updated: o.Alerts && o.Alerts[0] ? o.Alerts[0].CreateDate : "",
@@ -600,8 +600,12 @@ function pointInPolygon(lat, lng, poly){
 }
 
 let provinceLayer = L.layerGroup();
+let provinceData = null;
 async function loadProvince(){
-  const r = await fetch("/outages/province"); const d = await r.json();
+  let d;
+  try { const r = await fetch("/outages/province"); if (!r.ok) throw 0; d = await r.json(); }
+  catch { showToast("⚠️ Couldn't load SaskPower areas — try again"); return; }
+  provinceData = d;
   provinceLayer.clearLayers();
   const bounds = [];
   let active = 0;
@@ -886,7 +890,7 @@ function buildTimeline(){
   }
   timeline.sort((a,b)=>a.t-b.t);
   const bar = document.getElementById("playbar");
-  bar.hidden = timeline.length < 2 || document.getElementById("sheet").classList.contains("collapsed");
+  bar.hidden = timeline.length < 2;
   const range = document.getElementById("play-range");
   range.max = Math.max(0, timeline.length-1); range.value = range.max;
   updatePlayLabel();
