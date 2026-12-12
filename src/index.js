@@ -375,13 +375,14 @@ export default {
     }
     if (url.pathname === "/outages" || url.pathname === "/outages/") {
       const cf = request.cf || {};
-      const page = PAGE.replace("__CF_LOC__", JSON.stringify({lat: cf.latitude||null, lng: cf.longitude||null, city: cf.city||null}));
+      const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+      const page = PAGE.replaceAll("__NONCE__", nonce).replace("__CF_LOC__", JSON.stringify({lat: cf.latitude||null, lng: cf.longitude||null, city: cf.city||null}));
       return new Response(page, {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
-          "Cache-Control": "public, max-age=0, s-maxage=300",
+          "Cache-Control": "no-store",
           "X-Robots-Tag": "noindex, nofollow", "X-Frame-Options": "DENY", "Permissions-Policy": "geolocation=(self)",
-          "Content-Security-Policy": "default-src 'self'; script-src 'self' https://unpkg.com 'unsafe-inline'; style-src 'self' https://unpkg.com 'unsafe-inline'; img-src 'self' data: https://server.arcgisonline.com https://unpkg.com; connect-src 'self'; font-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+          "Content-Security-Policy": "default-src 'self'; script-src 'self' https://unpkg.com 'nonce-" + nonce + "'; style-src 'self' https://unpkg.com 'nonce-" + nonce + "'; img-src 'self' data: https://server.arcgisonline.com https://unpkg.com; connect-src 'self'; font-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
         },
       });
     }
@@ -410,7 +411,7 @@ const PAGE = `<!doctype html>
 <meta name="robots" content="noindex, nofollow">
 <title>Saskatchewan Outages</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
-<style>
+<style nonce="__NONCE__">
   :root { color-scheme: dark; --bg:#0c0f14; --panel:#12161e; --line:#232b38; --text:#e8ecf2; --dim:#8d99ab; }
   * { box-sizing:border-box; }
   html,body { height:100dvh; overflow:hidden; overscroll-behavior:none; }
@@ -527,6 +528,13 @@ const PAGE = `<!doctype html>
   #play-label { font-size:.78rem; color:var(--dim); white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
   @media (min-width:761px){ #playbar { left:372px; bottom:18px; } }
   .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:.5rem; }
+  .c-f87171 { background:#f87171; } .c-4ade80 { background:#4ade80; }
+  .c-fbbf24 { background:#fbbf24; } .c-c084fc { background:#c084fc; }
+  .sw-out { background:#f87171; } .sw-back { background:#4ade80; }
+  .sw-plan { background:#fbbf24; } .sw-prov { background:rgba(252,165,165,.25); border:1px dashed #fca5a5; }
+  .sw-provplan { background:#60a5fa; } .sw-unv { background:#c084fc; }
+  #logo-title { cursor:pointer; white-space:nowrap; font-size:clamp(.88rem,4.1vw,1.35rem); }
+  .gh-link { display:flex; } #auto svg { display:block; margin:auto; }
   .leaflet-top.leaflet-right { z-index:500; }
   #addr-result { width:100%; font-size:.88rem; color:var(--dim); }
   #addr-result b { color:var(--text); }
@@ -602,13 +610,13 @@ const PAGE = `<!doctype html>
 </head>
 <body>
 <header>
-  <h1 id="logo-title" title="Refresh" style="cursor:pointer;white-space:nowrap;font-size:clamp(.88rem,4.1vw,1.35rem)"><svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="10" fill="#14532d"/><path d="M6 34 Q24 20 42 34" stroke="#fbbf24" stroke-width="3" fill="none"/><path d="M10 34v-8M18 34V22M26 34V20M34 34v-9M40 34v-6" stroke="#e6edf3" stroke-width="2"/><path d="M24 6 l3 7 h-6 z" fill="#fde68a"/><path d="M24 13v7" stroke="#fde68a" stroke-width="2"/></svg> Saskatchewan Outages</h1>
+  <h1 id="logo-title" title="Refresh"><svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="10" fill="#14532d"/><path d="M6 34 Q24 20 42 34" stroke="#fbbf24" stroke-width="3" fill="none"/><path d="M10 34v-8M18 34V22M26 34V20M34 34v-9M40 34v-6" stroke="#e6edf3" stroke-width="2"/><path d="M24 6 l3 7 h-6 z" fill="#fde68a"/><path d="M24 13v7" stroke="#fde68a" stroke-width="2"/></svg> Saskatchewan Outages</h1>
   <div class="stats">
     <div class="stat"><b id="s-outages">–</b> <span>outages</span></div>
     <div class="stat hot"><b id="s-still">–</b> <span>still out</span></div>
     <div class="stat"><b id="s-affected">–</b> <span>affected</span></div>
   </div>
-  <div class="head-right"><span id="updated"></span><a href="https://github.com/pauljones0/saskatoon-outage-map" target="_blank" rel="noopener" title="Source code on GitHub" aria-label="Source code on GitHub" style="display:flex"><svg width="20" height="20" viewBox="0 0 16 16" fill="#e6edf3" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a><button id="feedback-btn" type="button" title="Suggest an improvement" aria-label="Suggest an improvement"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#e6edf3" stroke-width="2" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8z"/></svg></button><button id="auto" type="button" aria-pressed="true" title="Auto-update on — tap to pause" aria-label="Auto-update on, tap to pause"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true" style="display:block;margin:auto"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
+  <div class="head-right"><span id="updated"></span><a href="https://github.com/pauljones0/saskatoon-outage-map" target="_blank" rel="noopener" title="Source code on GitHub" aria-label="Source code on GitHub" class="gh-link"><svg width="20" height="20" viewBox="0 0 16 16" fill="#e6edf3" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a><button id="feedback-btn" type="button" title="Suggest an improvement" aria-label="Suggest an improvement"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#e6edf3" stroke-width="2" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8z"/></svg></button><button id="auto" type="button" aria-pressed="true" title="Auto-update on — tap to pause" aria-label="Auto-update on, tap to pause"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
 </header>
 <div class="toolbar">
   <form id="addr-form">
@@ -662,7 +670,7 @@ const PAGE = `<!doctype html>
 </main>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-<script>
+<script nonce="__NONCE__">
 const CF_LOC = __CF_LOC__;
 const _cfInSK = CF_LOC.lat && +CF_LOC.lat > 49 && +CF_LOC.lat < 60 && +CF_LOC.lng > -110 && +CF_LOC.lng < -101;
 const map = L.map("map", { preferCanvas:true, zoomControl:false })
@@ -673,10 +681,10 @@ L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_D
 L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
   { maxZoom:16 }).addTo(map);
 const legend = L.control({ position:"bottomright" });
-const LEGEND_HTML = '<i style="background:#f87171"></i>Still out<br><i style="background:#4ade80"></i>Restored (timeline only)<br>' +
-  '<i style="background:#fbbf24"></i>Planned / scheduled<br>' +
-  '<i style="background:rgba(252,165,165,.25);border:1px dashed #fca5a5"></i>SaskPower area<br>' +
-  '<i style="background:#60a5fa"></i>SaskPower planned<br><i style="background:#c084fc"></i>Unverified';
+const LEGEND_HTML = '<i class="sw-out"></i>Still out<br><i class="sw-back"></i>Restored (timeline only)<br>' +
+  '<i class="sw-plan"></i>Planned / scheduled<br>' +
+  '<i class="sw-prov"></i>SaskPower area<br>' +
+  '<i class="sw-provplan"></i>SaskPower planned<br><i class="sw-unv"></i>Unverified';
 legend.onAdd = () => { const d = L.DomUtil.create("div","legend");
   d.innerHTML = LEGEND_HTML;
   return d; };
@@ -860,7 +868,7 @@ async function loadInner(){
     const restore = c.restoreTime ? " · back by <b>" + fmtTime(c.restoreTime) + "</b>" : "";
     const when = out ? 'Out since <b>' + fmtTime(c.outTime) + "</b> (" + ago(c.outTime) + ")"
       : 'Was out from <b>' + fmtTime(c.outTime) + "</b>";
-    card.innerHTML = '<h2><span class="dot" style="background:' + color + '"></span>' + headline + "</h2>" +
+    card.innerHTML = '<h2><span class="dot c-' + color.slice(1) + '"></span>' + headline + "</h2>" +
       '<div class="meta">' + when + restore +
       (c.cause && c.cause.toLowerCase() !== "unknown" ? " · cause: " + esc(c.cause) : "") +
       (c.message ? "<br>" + esc(c.message) : "") + "</div>";
