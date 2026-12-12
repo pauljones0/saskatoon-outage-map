@@ -224,10 +224,11 @@ async function submitReport(request, env) {
   delete _memo.reports;
   return json({ ok: true });
 }
-async function fetchProvinceOutages() {
+async function fetchProvinceOutages(fresh) {
+  const cf = fresh ? { cacheTtl: 0, cacheEverything: false } : { cacheTtl: 300, cacheEverything: true };
   const [jr, kr] = await Promise.all([
-    fetch("https://www.saskpower.com/api/sitecore/Content/GetOutageJsonFile", { headers: { "User-Agent": "Mozilla/5.0" }, cf: { cacheTtl: 300, cacheEverything: true } }),
-    fetch("https://www.saskpower.com/api/sitecore/Content/GetOutageKmlFile", { headers: { "User-Agent": "Mozilla/5.0" }, cf: { cacheTtl: 300, cacheEverything: true } }),
+    fetch("https://www.saskpower.com/api/sitecore/Content/GetOutageJsonFile", { headers: { "User-Agent": "Mozilla/5.0" }, cf }),
+    fetch("https://www.saskpower.com/api/sitecore/Content/GetOutageKmlFile", { headers: { "User-Agent": "Mozilla/5.0" }, cf }),
   ]);
   const j = await jr.json();
   const kml = await kr.text();
@@ -261,7 +262,7 @@ async function province() {
 // when a region actually changed (KV write quota); history pruned to 7 days
 // keeping one pre-cutoff event so state at the window start stays known.
 async function archiveProvince(env, now) {
-  const outages = await fetchProvinceOutages();
+  const outages = await fetchProvinceOutages(true);
   if (!outages.length) return; // upstream hiccup: never archive a mass-restore
   const store = (await env.REPORTS.get("prov:history", "json")) || { regions: {} };
   let changed = false;
