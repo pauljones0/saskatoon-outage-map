@@ -311,9 +311,15 @@ const PAGE = `<!doctype html>
     .toolbar form { flex:0 0 auto; margin-left:.2rem; }
     .toolbar input { width:150px; }
     #addr-result { flex:0 0 auto; }
-    main { grid-template-columns:1fr; grid-template-rows:58dvh 1fr; height:calc(100dvh - 128px); }
-    #list { order:2; border-right:none; border-top:2px solid var(--line); }
-    #map { order:1; }
+    main { display:block; position:relative; height:calc(100dvh - 128px); }
+    #map { position:absolute; inset:0; height:100%; }
+    #list { position:absolute; left:0; right:0; bottom:0; max-height:38dvh; overflow-y:auto;
+            background:var(--bg); border-top:2px solid var(--line); border-radius:16px 16px 0 0;
+            box-shadow:0 -8px 30px rgba(0,0,0,.55); transition:max-height .25s ease; z-index:600; }
+    #list.expanded { max-height:82dvh; }
+    #list::before { content:""; display:block; width:44px; height:5px; border-radius:999px;
+            background:#3a4658; margin:.5rem auto .2rem; position:sticky; top:.5rem; z-index:2; }
+    .legend { display:none; }
     .legend { font-size:.72rem; padding:.4rem .6rem; line-height:1.55; }
     .card { padding:.6rem .8rem; }
     footer { font-size:.72rem; }
@@ -593,7 +599,7 @@ document.querySelectorAll("[data-report]").forEach(b => b.onclick = () => {
     const r = await fetch("/outages/report", { method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({ lat: pos.coords.latitude, lng: pos.coords.longitude, kind }) });
     const d = await r.json();
-    out.textContent = r.ok ? "Report posted. Thanks — it fades over 6 hours."
+    out.textContent = r.ok ? "Thank you! 🙏 Your report is on the map and helps neighbours see what\u2019s really dark. It fades over 6 hours."
       : (d.error || "Report failed.");
     if (r.ok) loadReports();
   }, () => { out.textContent = "Location unavailable — enable location to report."; },
@@ -607,12 +613,18 @@ document.getElementById("feedback-btn").onclick = async () => {
     body: JSON.stringify({ text }) });
   const d = await r.json();
   out.hidden = false;
-  out.textContent = r.ok ? "Feedback sent. Thanks!" : (d.error || "Feedback failed.");
+  out.textContent = r.ok ? "Thank you! 🙏 Feedback received — it helps make this map better for everyone." : (d.error || "Feedback failed.");
 };
 fetch("/outages/stats").then(r=>r.json()).then(d=>{
   if (d.medianDurationMin) document.querySelector("footer").innerHTML +=
     " Typical outage so far: <b>" + d.medianDurationMin + " min</b> median across " + d.restoredCases + " restored cases we have archived.";
 }).catch(()=>{});
+document.getElementById("list").addEventListener("click", (e) => {
+  if (window.innerWidth > 760) return;
+  const list = document.getElementById("list");
+  const rect = list.getBoundingClientRect();
+  if (e.clientY - rect.top < 34) list.classList.toggle("expanded");
+});
 load();
 loadReports();
 setInterval(load, 60000);
