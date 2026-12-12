@@ -823,7 +823,7 @@ async function loadReports(){
       if (superseded) opacity *= 0.3;
       const color = rep.kind === "back" ? "#4ade80" : rep.kind === "light" ? "#fbbf24" : "#f87171";
       const label = rep.kind === "back" ? "Power back" : rep.kind === "light" ? "Traffic light out" : "Power out";
-      L.circleMarker([rep.lat, rep.lng], { radius:8, color, weight:2, fillColor:color, fillOpacity:0.55*opacity, opacity })
+      L.circle([rep.lat, rep.lng], { radius:60, color, weight:2, fillColor:color, fillOpacity:0.55*opacity, opacity })
         .bindPopup("<b>" + label + "</b> — reported " + Math.round(ageH*60) + " min ago")
         .addTo(reportLayer);
     }
