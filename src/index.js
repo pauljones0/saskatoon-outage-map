@@ -156,6 +156,8 @@ function totalsOf(cases, mode) {
 }
 
 async function parcels(mode, serial) {
+  const mkey = "parcels:" + mode + ":" + serial;
+  const mhit = _memo[mkey]; if (mhit && Date.now()-mhit.ts < 300000) return new Response(mhit.body, { headers: mhit.headers });
   const res = await fetch(UPSTREAM + (MODES[mode] ?? ""), {
     method: "POST", headers: { "Content-Length": "0" },
     cf: { cacheTtl: 30, cacheEverything: true },
@@ -188,11 +190,14 @@ async function parcels(mode, serial) {
     const n = parseInt(a.StreetNumber, 10);
     if (Number.isFinite(n)) { st.min = Math.min(st.min, n); st.max = Math.max(st.max, n); }
   }
-  return new Response(JSON.stringify({
+  const pbody = JSON.stringify({
     serial, desc: c.desc, customersStillOut: c.curCust, customersAffected: c.initCust,
     parcelsInPolygon: feats.length,
     streets: Object.values(streets).sort((a, b) => b.parcels - a.parcels),
-  }), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=120, s-maxage=300, stale-while-revalidate=300" } });
+  });
+  const pheaders = { "Content-Type": "application/json", "Cache-Control": "public, max-age=120, s-maxage=300, stale-while-revalidate=300" };
+  _memo[mkey] = { ts: Date.now(), body: pbody, headers: pheaders };
+  return new Response(pbody, { headers: pheaders });
 }
 
 async function ipHash(request, env) {
@@ -368,12 +373,40 @@ async function geocode(url) {
     const lat = +url.searchParams.get("lat"), lng = +url.searchParams.get("lng");
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < 49 || lat > 60 || lng < -110 || lng > -101)
       return json({ error: "bad coordinates" }, 400);
-    upstream = "https://nominatim.openstreetmap.org/reverse?format=json&lat=" + lat + "&lon=" + lng;
+    const area = url.searchParams.get("area") === "1";
+    const rlat = Math.round(lat * (area ? 1000 : 100000)) / (area ? 1000 : 100000);
+    const rlng = Math.round(lng * (area ? 1000 : 100000)) / (area ? 1000 : 100000);
+    upstream = "https://nominatim.openstreetmap.org/reverse?format=json&addressdetails=1" +
+      (area ? "&zoom=14" : "") + "&lat=" + rlat + "&lon=" + rlng;
   }
   const r = await fetch(upstream, { headers: ua, cf: { cacheTtl: 86400, cacheEverything: true } });
   if (!r.ok) return json({ error: "geocoder unavailable" }, 502);
   return new Response(await r.text(), { headers: {
     "Content-Type": "application/json", "Cache-Control": "public, max-age=86400, s-maxage=86400" } });
+}
+// Best-effort per-IP rate limit via Cache API (no KV writes): protects
+// the geocode/parcels upstreams and the free-tier request budget from a
+// single hammering client. Generous enough for suggestions + area names.
+// Counter lives in the Cache API (shared across isolates in a colo —
+// in-isolate memory alone never tripped, isolates rotate per request).
+// Racy under parallel bursts, exact enough for sequential hammering.
+async function rateLimited(request, route, limit) {
+  try {
+    const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+    const minute = Math.floor(Date.now() / 60000);
+    const key = new Request("https://ratelimit.invalid/" + route + "/" +
+      encodeURIComponent(ip) + "/" + minute);
+    const hit = await caches.default.match(key);
+    const count = hit ? parseInt(await hit.text(), 10) || 0 : 0;
+    if (count >= limit) return true;
+    await caches.default.put(key, new Response(String(count + 1),
+      { headers: { "Cache-Control": "max-age=120" } }));
+    return false;
+  } catch { return false; }
+}
+function tooMany() {
+  return new Response(JSON.stringify({ error: "too many requests — slow down" }),
+    { status: 429, headers: { "Content-Type": "application/json", "Retry-After": "60" } });
 }
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json", "X-Content-Type-Options": "nosniff" } });
@@ -418,19 +451,30 @@ function parseOutTime(s) {
 }
 async function stats(env) {
   const hit = _memo.stats; if (hit && Date.now()-hit.ts < 300000) return new Response(hit.body, { headers: hit.headers });
-  const list = await env.REPORTS.list({ prefix: "case:", limit: 1000 });
+  // Paginate: a single list(limit:1000) silently truncated stats once the
+  // archive passed 1000 cases. Cap the scan so one request stays bounded.
+  const keys = [];
+  let cursor, truncated = false;
+  do {
+    const page = await env.REPORTS.list({ prefix: "case:", limit: 1000, cursor });
+    keys.push(...page.keys.map(k => k.name));
+    cursor = page.list_complete ? null : page.cursor;
+    if (keys.length >= 5000 && cursor) { truncated = true; break; }
+  } while (cursor);
   const done = [];
   let excluded = 0;
-  const entries = await Promise.all(list.keys.map(k => env.REPORTS.get(k.name, "json").catch(() => null)));
+  const entries = [];
+  for (let i = 0; i < keys.length; i += 50)
+    entries.push(...await Promise.all(keys.slice(i, i + 50).map(k => env.REPORTS.get(k, "json").catch(() => null))));
   for (const e of entries) {
-    if (e && e.restoredAt && e.history.length && e.history[e.history.length-1].curCust === 0) {
+    if (e && e.restoredAt && Array.isArray(e.history) && e.history.length && e.history[e.history.length-1].curCust === 0) {
       // Already restored when archiving first saw it: the true restore
       // moment is unknown, so it cannot count toward durations.
       if (e.history[0].curCust === 0) { excluded++; continue; }
       const start = parseOutTime(e.history[0].outTime) ?? e.history[0].ts;
       const durationMin = Math.round((e.restoredAt - start) / 60000);
       if (durationMin < 0) { excluded++; continue; }
-      done.push({ serial: e.serial, desc: e.desc, durationMin,
+      done.push({ serial: e.serial, desc: e.desc, durationMin, restoredAt: e.restoredAt,
         maxOut: Math.max(...e.history.map(h => h.initCust)), cause: e.history[0].cause, estimated: !!e.vanishedAt });
     }
   }
@@ -439,8 +483,10 @@ async function stats(env) {
   const median = !durations.length ? null
     : durations.length % 2 ? durations[mid]
     : Math.round((durations[mid - 1] + durations[mid]) / 2);
+  done.sort((a, b) => b.restoredAt - a.restoredAt);
   const body = JSON.stringify({ restoredCases: done.length, excludedAlreadyRestored: excluded,
-    medianDurationMin: median, cases: done.slice(-50) });
+    scannedCases: keys.length, truncated,
+    medianDurationMin: median, cases: done.slice(0, 50) });
   const headers = { "Content-Type": "application/json", "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=300" };
   _memo.stats = { ts: Date.now(), body, headers };
   return new Response(body, { headers });
@@ -552,7 +598,7 @@ export default {
       return submitReport(request, env);
     }
     if (url.pathname === "/outages/reports") return withEtag(request, await listReports(env));
-    if (url.pathname === "/outages/geocode") return geocode(url);
+    if (url.pathname === "/outages/geocode") { if (await rateLimited(request, "geocode", 90)) return tooMany(); return geocode(url); }
     if (url.pathname === "/outages/feedback" && request.method === "POST") {
       const sfs = request.headers.get("Sec-Fetch-Site");
       if (sfs && sfs !== "same-origin") return new Response("forbidden", { status: 403 });
@@ -573,7 +619,8 @@ export default {
     if (url.pathname === "/outages/province") return withEtag(request, await province());
     if (url.pathname === "/outages/province-history") return withEtag(request, await provinceHistory(env));
     if (url.pathname === "/outages/parcels") {
-      return parcels(["current","scheduled","last24"].includes(url.searchParams.get("mode")) ? url.searchParams.get("mode") : "current", (url.searchParams.get("serial") || "").slice(0,32));
+      if (await rateLimited(request, "parcels", 20)) return tooMany();
+      return withEtag(request, await parcels(["current","scheduled","last24"].includes(url.searchParams.get("mode")) ? url.searchParams.get("mode") : "current", (url.searchParams.get("serial") || "").slice(0,32)));
     }
     if (url.pathname === "/outages/api") {
       return withEtag(request, await api(["current","scheduled","last24"].includes(url.searchParams.get("mode")) ? url.searchParams.get("mode") : "current", env));
@@ -657,10 +704,10 @@ const PAGE = `<!doctype html>
     .stat b { font-size:1rem; }
     .stat span { font-size:.6rem; letter-spacing:.03em; }
     .toolbar { padding:.45rem .6rem; }
-    .toolbar input { padding-right:6.9rem !important; }
+    .toolbar input { padding-right:8.4rem !important; }
     .seg { max-width:calc(100vw - 76px); overflow-x:auto; scrollbar-width:none; }
     .seg::-webkit-scrollbar { display:none; }
-    .seg button { padding:.3rem .55rem; white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
+    .seg button { padding:.45rem .55rem; min-height:40px; white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
   }
   body { margin:0; font:15px/1.45 system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); display:flex; flex-direction:column; }
   header { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem 1.4rem; padding:.65rem 1rem;
@@ -677,16 +724,16 @@ const PAGE = `<!doctype html>
   .toolbar button { cursor:pointer; }
   .toolbar button[aria-pressed="true"] { background:#2563eb; border-color:#2563eb; color:#fff; }
   .toolbar form { display:flex; gap:.45rem; flex:1 1 260px; }
-  .toolbar input { flex:1; min-width:0; font-size:1rem; padding:.62rem 1rem .62rem 2.85rem; width:100%; box-sizing:border-box; }
+  .toolbar input { flex:1; min-width:0; font-size:1rem; padding:.62rem 1rem .62rem 3.15rem; width:100%; box-sizing:border-box; }
   .addr-wrap { position:relative; flex:1; min-width:0; display:flex; }
   #addr-locate { position:absolute; left:4px; top:50%; transform:translateY(-50%);
-    width:36px; height:36px; border:none; background:rgba(96,165,250,.16); color:#93c5fd;
+    width:40px; height:40px; border:none; background:rgba(96,165,250,.16); color:#93c5fd;
     padding:0; min-height:0; display:flex; align-items:center; justify-content:center;
     border-radius:999px; cursor:pointer; }
   #addr-locate:hover { background:rgba(96,165,250,.28); }
   #addr-locate.busy svg { animation:spin 1s linear infinite; }
-  #addr-clear { position:absolute; right:5.55rem; top:50%; transform:translateY(-50%);
-    width:32px; height:32px; border:none; background:transparent; color:var(--dim);
+  #addr-clear { position:absolute; right:5.3rem; top:50%; transform:translateY(-50%);
+    width:40px; height:40px; border:none; background:transparent; color:var(--dim);
     font-size:1rem; padding:0; min-height:0; border-radius:999px; cursor:pointer; }
   #addr-clear:hover { color:var(--text); background:rgba(255,255,255,.08); }
   #addr-clear[hidden] { display:none; }
@@ -701,11 +748,11 @@ const PAGE = `<!doctype html>
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   #addr-suggest button:hover, #addr-suggest button:focus-visible { background:rgba(96,165,250,.16); }
   #addr-check { position:absolute; right:4px; top:50%; transform:translateY(-50%);
-    border:none; background:#2563eb; color:#fff; border-radius:999px; padding:.35rem .9rem; min-height:0; font-weight:600; }
-  .toolbar input { padding-right:7.6rem !important; }
+    border:none; background:#2563eb; color:#fff; border-radius:999px; padding:.45rem .95rem; min-height:40px; font-weight:600; }
+  .toolbar input { padding-right:8.4rem !important; }
   #addr-check:disabled { opacity:.65; cursor:wait; }
   .seg { position:absolute; z-index:800; left:12px; top:calc(100% + 10px); display:flex; background:rgba(22,28,38,.78) !important; backdrop-filter:blur(12px); background:#1a212d; border:1px solid #2e3949; border-radius:999px; padding:2px; }
-  .seg button { border:none; background:transparent; padding:.3rem .8rem; }
+  .seg button { border:none; background:transparent; padding:.45rem .9rem; min-height:40px; }
   .seg button[aria-pressed="true"] { background:#2563eb; color:#fff; }
   .primary { background:#b45309 !important; border-color:#b45309 !important; color:#fff !important; font-weight:700; }
   .menu-wrap { position:relative; }
@@ -713,7 +760,7 @@ const PAGE = `<!doctype html>
           gap:.15rem; background:var(--panel); border:1px solid var(--line); border-radius:14px;
           padding:.5rem; box-shadow:0 12px 40px rgba(0,0,0,.6); min-width:210px; max-width:calc(100vw - 24px); }
   .menu[hidden] { display:none; }
-  .menu button { text-align:left; border:none; background:transparent; border-radius:10px; padding:.55rem .7rem; }
+  .menu button { text-align:left; border:none; background:transparent; border-radius:10px; padding:.55rem .7rem; min-height:44px; }
   .menu button:hover, .menu button[aria-pressed="true"] { background:rgba(255,255,255,.09); }
   .menu { background:rgba(17,23,33,.97); backdrop-filter:blur(14px) saturate(1.4);
           border:1px solid rgba(255,255,255,.14); border-radius:16px; padding:.35rem;
@@ -723,8 +770,8 @@ const PAGE = `<!doctype html>
   .leaflet-bar { border:none !important; border-radius:12px !important; overflow:hidden;
           box-shadow:0 4px 18px rgba(0,0,0,.5) !important; }
   .leaflet-bar a { background:rgba(22,28,38,.82) !important; color:#e6edf3 !important;
-          backdrop-filter:blur(14px); border:none !important; width:36px !important; height:36px !important;
-          line-height:36px !important; font-size:18px !important; }
+          backdrop-filter:blur(14px); border:none !important; width:40px !important; height:40px !important;
+          line-height:40px !important; font-size:18px !important; }
   .leaflet-bar a:first-child { border-bottom:1px solid rgba(255,255,255,.12) !important; }
   .leaflet-control-attribution { background:rgba(13,17,23,.7) !important; color:#8b98a9 !important; font-size:10px !important; }
   .leaflet-control-attribution a { color:#8b98a9 !important; }
@@ -745,8 +792,8 @@ const PAGE = `<!doctype html>
   .logo { width:30px; height:30px; vertical-align:-8px; margin-right:.35rem; }
   header { display:grid; grid-template-columns:auto 1fr auto; align-items:center; column-gap:.6rem; } .stats{grid-column:1/-1;}
   header h1 { grid-column:1/3; white-space:nowrap; }
-  .head-right { margin-left:auto; display:flex; align-items:center; gap:.35rem; white-space:nowrap; height:28px; } .head-right > * { display:flex; align-items:center; height:28px; }
-  #feedback-btn { border:none; background:transparent; font-size:1.15rem; padding:.2rem; }
+  .head-right { margin-left:auto; display:flex; align-items:center; gap:.1rem; white-space:nowrap; height:40px; } .head-right > * { display:flex; align-items:center; justify-content:center; height:40px; min-width:40px; }
+  #feedback-btn { border:none; background:transparent; font-size:1.15rem; padding:.2rem; width:40px; height:40px; min-height:40px; }
   .stat { white-space:nowrap; text-align:center; }
   .stats { display:flex; flex-wrap:nowrap; white-space:nowrap; gap:clamp(.6rem,3vw,1.1rem); align-items:baseline; font-size:clamp(.72rem,2.6vw,.95rem); }
   @media (max-width:760px){
@@ -758,7 +805,7 @@ const PAGE = `<!doctype html>
   }
   #feedback-form { display:block; } .leaflet-bottom { z-index:500 !important; }
   dialog .dialog-actions button { min-height:44px; padding:.55rem 1.1rem; }
-  #auto { border:none; background:transparent; color:#4ade80; font-size:1.15rem; padding:0; width:28px; height:28px; line-height:28px; text-align:center; transform-origin:50% 50%;
+  #auto { border:none; background:transparent; color:#4ade80; font-size:1.15rem; padding:0; width:40px; height:40px; min-height:40px; line-height:40px; text-align:center; transform-origin:50% 50%;
           text-shadow:0 0 8px rgba(74,222,128,.8); }
   #auto[aria-pressed="true"] { animation:spin 3s linear infinite; }
   #auto[aria-pressed="true"].busy { animation-duration:.7s; }
@@ -786,7 +833,7 @@ const PAGE = `<!doctype html>
   #play-btn:active, .play-nav:active { background:rgba(255,255,255,.08); }
   .play-nav:disabled { opacity:.3; cursor:default; }
   #play-live { grid-area:live; border:1px solid rgba(74,222,128,.55); background:rgba(74,222,128,.16); color:#4ade80;
-    border-radius:999px; padding:.25rem .65rem; font-size:.75rem; font-weight:700; min-height:32px;
+    border-radius:999px; padding:.45rem .75rem; font-size:.75rem; font-weight:700; min-height:40px;
     white-space:nowrap; cursor:pointer; }
   #play-live.scrubbed { border-color:rgba(248,113,113,.6); background:rgba(248,113,113,.16); color:#f87171; }
   #play-range { grid-area:track; width:100%; min-width:0; height:40px; margin:0; padding:0;
@@ -810,7 +857,7 @@ const PAGE = `<!doctype html>
   .sw-plan { background:#fbbf24; } .sw-prov { background:rgba(252,165,165,.25); border:1px dashed #fca5a5; }
   .sw-provplan { background:#60a5fa; } .sw-unv { background:#c084fc; }
   #logo-title { cursor:pointer; white-space:nowrap; font-size:clamp(.88rem,4.1vw,1.35rem); }
-  .gh-link { display:flex; } #auto svg { display:block; margin:auto; }
+  .gh-link { display:flex; width:40px; height:40px; align-items:center; justify-content:center; } #auto svg { display:block; margin:auto; }
   .leaflet-top.leaflet-right { z-index:500; }
   #addr-result { order:2; flex:1 1 180px; min-width:0; font-size:.95rem; color:var(--text);
     display:flex; align-items:center; gap:.5rem; line-height:1.3; }
@@ -862,8 +909,8 @@ const PAGE = `<!doctype html>
   #legend-btn { display:none; position:absolute; top:64px; left:12px; z-index:950; align-items:center; gap:.35rem;
     background:rgba(22,28,38,.85); backdrop-filter:blur(14px); color:var(--text);
     border:1px solid rgba(255,255,255,.14); border-radius:999px; padding:.4rem .8rem;
-    font-size:.82rem; font-weight:600; min-height:36px; cursor:pointer; }
-  #legend-panel { display:none; position:absolute; top:108px; left:12px; z-index:950; max-width:min(240px,calc(100vw - 24px));
+    font-size:.82rem; font-weight:600; min-height:40px; cursor:pointer; }
+  #legend-panel { display:none; position:absolute; top:112px; left:12px; z-index:950; max-width:min(240px,calc(100vw - 24px));
     background:rgba(18,22,30,.94); backdrop-filter:blur(14px); border:1px solid var(--line);
     border-radius:12px; padding:.6rem .85rem; font-size:.83rem; line-height:1.75; color:var(--text);
     box-shadow:0 8px 28px rgba(0,0,0,.5); }
@@ -872,7 +919,7 @@ const PAGE = `<!doctype html>
   .leaflet-popup-content-wrapper { background:rgba(18,24,34,.96); color:var(--text);
     border:1px solid rgba(255,255,255,.14); border-radius:14px; box-shadow:0 12px 36px rgba(0,0,0,.6); }
   .leaflet-popup-tip { background:rgba(18,24,34,.96); }
-  .leaflet-popup-close-button { color:#a7b3c4 !important; }
+  .leaflet-popup-close-button { color:#a7b3c4 !important; width:40px !important; height:40px !important; font-size:20px !important; line-height:40px !important; }
   .me-dot-wrap { background:none; border:none; pointer-events:none; }
   .me-dot { display:block; width:20px; height:20px; border-radius:50%; box-sizing:border-box;
     background:#2f7bff; border:3px solid #fff;
@@ -899,8 +946,8 @@ const PAGE = `<!doctype html>
     #sheet { position:absolute; left:0; right:0; bottom:0; z-index:1000; display:flex; flex-direction:column;
       background:rgba(22,28,38,.92); backdrop-filter:blur(16px); border-top:1px solid rgba(255,255,255,.12);
       border-radius:18px 18px 0 0; box-shadow:0 -8px 32px rgba(0,0,0,.5); }
-    #handle { height:28px; flex:0 0 28px; cursor:grab; touch-action:none; position:relative; }
-    #handle::after { content:""; position:absolute; left:50%; top:10px; transform:translateX(-50%);
+    #handle { height:40px; flex:0 0 40px; cursor:grab; touch-action:none; position:relative; }
+    #handle::after { content:""; position:absolute; left:50%; top:17px; transform:translateX(-50%);
       width:44px; height:5px; border-radius:3px; background:#5b6b82; }
     #list { position:static !important; max-height:30dvh; overflow-y:auto; background:transparent !important;
       border:none !important; border-radius:0 !important; box-shadow:none !important; }
@@ -1219,6 +1266,43 @@ function plannedSummary(o){
       (m[4] ? " · " + esc(m[4].trim()) : "") };
 }
 function plannedExpired(o){ const ps = plannedSummary(o); return !!(ps && ps.endTs && ps.endTs < Date.now()); }
+// Card area names: reverse-geocode the case centroid to its neighbourhood
+// (City Park, Caswell Hill…) via our cached proxy. Cached in localStorage
+// by ~110m grid cell; fetched lazily after render, shown cases only.
+const areaCache = (() => { try { return JSON.parse(localStorage.getItem("areaNames") || "{}"); } catch { return {}; } })();
+function areaKey(c){ return c.lat.toFixed(3) + "," + c.lng.toFixed(3); }
+function areaPrefix(c){
+  const a = areaCache[areaKey(c)];
+  return a ? "<b>" + esc(a) + "</b> · " : "";
+}
+let areaFetchSeq = 0;
+function enrichAreaNames(cases){
+  const seq = ++areaFetchSeq;
+  const todo = cases.filter(c => Number.isFinite(c.lat) && Number.isFinite(c.lng) && !(areaKey(c) in areaCache));
+  if (!todo.length) return;
+  (async () => {
+    for (const c of todo){
+      if (seq !== areaFetchSeq) return;
+      try {
+        const r = await fetch("/outages/geocode?area=1&lat=" + c.lat + "&lng=" + c.lng);
+        if (r.ok){
+          const d = await r.json();
+          const a = d && d.address || {};
+          areaCache[areaKey(c)] = a.neighbourhood || a.suburb || a.city_district || a.town || a.village || "";
+          try { localStorage.setItem("areaNames", JSON.stringify(areaCache)); } catch {}
+          const card = document.querySelector('.card[data-serial="' + c.serial + '"]');
+          const meta = card && card.querySelector(".meta");
+          if (meta && areaCache[areaKey(c)] && !meta.dataset.areaDone){
+            meta.dataset.areaDone = "1";
+            meta.innerHTML = areaPrefix(c) + meta.innerHTML;
+          }
+          if (chronoActive) refreshChronoCards(timeline[+document.getElementById("play-range").value]?.t ?? Date.now());
+        }
+      } catch {}
+      await new Promise(r2 => setTimeout(r2, 120));
+    }
+  })();
+}
 async function loadProvince(fly){
   const seq = ++provinceSeq, modeAtStart = mode;
   let d;
@@ -1236,19 +1320,26 @@ async function loadProvince(fly){
     if (planned && plannedExpired(o)) continue; // feed keeps ended planned areas listed
     active++; provinceShown.push(o);
     for (const poly of o.polygons){
-    const provPoly = L.polygon(poly, { pane:"provincePane", color: planned ? "#93c5fd" : "#fca5a5", weight:1.2,
-      dashArray:"5 4", opacity:.75, fillColor: planned ? "#60a5fa" : "#f87171", fillOpacity: planned ? .10 : .07 });
-    provPoly._baseFill = planned ? .10 : .07; provPoly._region = o.region;
+    const provPoly = L.polygon(poly, { pane:"provincePane", color: planned ? "#60a5fa" : "#fca5a5", weight: planned ? 2 : 1.2,
+      dashArray:"6 4", opacity: planned ? .95 : .75, fillColor: planned ? "#60a5fa" : "#f87171", fillOpacity: planned ? .22 : .07 });
+    provPoly._baseFill = planned ? .22 : .07; provPoly._region = o.region;
     provPoly
       .bindPopup((() => { const ps = planned ? plannedSummary(o) : null;
         return "<b>" + esc(o.region) + "</b>" + (ps ? " · " + ps.homes + " homes<br>" + ps.meta
           : "<br>" + esc(fmtNums(o.latest))) +
           "<br><i>SaskPower, updated " + esc(o.updated) + "</i>"; })())
       .addTo(provinceLayer);
+    provPoly.on("popupopen", () => {
+      document.querySelectorAll(".card").forEach(el => {
+        const on = el.dataset.region === o.region;
+        el.classList.toggle("active", on);
+        if (on) scrollCardIntoList(el);
+      });
+    });
     bounds.push(...poly);
     }
   }
-  provinceLayer.eachLayer(l => l.setStyle && l.setStyle({ fillOpacity: map.getZoom() >= 14 ? .03 : (l._baseFill ?? .07) }));
+  provinceLayer.eachLayer(l => l.setStyle && l.setStyle({ fillOpacity: map.getZoom() >= 14 ? Math.min(.08, l._baseFill ?? .07) : (l._baseFill ?? .07) }));
   if (!chronoActive) provinceLayer.addTo(map);
   if (fly && bounds.length) flyCamera(bounds);
   if (fly) showToast(active + " SaskPower areas out across Saskatchewan");
@@ -1315,7 +1406,7 @@ async function loadInner(){
   for (const c of cases){
     const color = colorOf(c), out = isOut(c);
     const isSched = c.status === "scheduled" || c.status === "planned";
-    const popup = "<b>" + headlinePopup(c) + "</b>" + (isSched
+    const popup = "<b>" + headlinePopup(c) + "</b>" + (areaCache[areaKey(c)] ? "<br>" + esc(areaCache[areaKey(c)]) : "") + (isSched
       ? "<br>Starts " + fmtTime(c.outTime) + " (" + ago(c.outTime) + ")" +
         "<br>Ends " + fmtTime(c.restoreTime) +
         "<br><b>" + c.initCust.toLocaleString() + "</b> homes affected"
@@ -1366,7 +1457,7 @@ async function loadInner(){
       : out ? 'Since <b>' + playTime(parseCityTime(c.outTime).getTime()) + "</b> · " + durShort(Date.now() - parseCityTime(c.outTime))
       : 'Was out from <b>' + fmtTime(c.outTime) + "</b>";
     card.innerHTML = '<h2><span class="dot c-' + color.slice(1) + '"></span>' + headline + "</h2>" +
-      '<div class="meta">' + when + restore +
+      '<div class="meta">' + areaPrefix(c) + when + restore +
       (c.cause && c.cause.toLowerCase() !== "unknown" ? " · cause: " + esc(c.cause) : "") +
       (c.message ? "<br>" + esc(c.message) : "") + "</div>";
     const activate = () => {
@@ -1387,6 +1478,7 @@ async function loadInner(){
     list.appendChild(card);
   }
   appendProvinceCards();
+  enrichAreaNames(cases);
   list.scrollTop = savedScroll;
   // Playbar first: tryFit pads for drawer+playbar, and buildTimeline is
   // what unhides the playbar. Fitting first framed outages under it.
@@ -1416,7 +1508,7 @@ function appendProvinceCards(){
   const empty = list.querySelector(".empty"); if (empty && provinceShown.length) empty.remove();
   for (const o of provinceShown){
     const card = document.createElement("article");
-    card.className = "card province-card"; card.style.borderLeftColor = "#60a5fa";
+    card.className = "card province-card"; card.style.borderLeftColor = "#60a5fa"; card.dataset.region = o.region;
     const ps = plannedSummary(o);
     card.dataset.start = (ps && ps.startTs) || "";
     card.innerHTML = '<h2><span class="dot c-60a5fa"></span>Planned · ' + esc(o.region) +
@@ -1429,9 +1521,12 @@ function appendProvinceCards(){
       document.querySelectorAll(".card.active").forEach(e=>e.classList.remove("active"));
       card.classList.add("active");
       scrollCardIntoList(card);
-      provinceLayer.eachLayer(l => l.setStyle && l.setStyle(l._region === o.region ? { weight:3.5, opacity:1 } : { weight:1.2, opacity:.75 }));
+      provinceLayer.eachLayer(l => l.setStyle && l.setStyle(l._region === o.region ? { weight:4, opacity:1 } : { weight:2, opacity:.95 }));
       const pts = o.polygons.flat();
       if (pts.length) fitCamera(L.latLngBounds(pts).pad(0.15), { maxZoom: 13 });
+      let target = null;
+      provinceLayer.eachLayer(l => { if (!target && l._region === o.region) target = l; });
+      if (target) setTimeout(() => target.openPopup(), 380);
     };
     list.appendChild(card);
   }
@@ -1717,10 +1812,14 @@ function drawerMaxH(){
   const barH = bar && !bar.hidden ? bar.getBoundingClientRect().height + 12 : 0;
   const mr = map.getContainer().getBoundingClientRect();
   // Leave a usable map strip (seg + ~90px) above playbar+drawer.
-  return Math.max(120, mr.height - 28 - barH - 150);
+  const handleH = handle.getBoundingClientRect().height || 40;
+  return Math.max(120, mr.height - handleH - barH - 150);
 }
-function peekH(){ return Math.round(window.innerHeight * 0.30); }
-function expandedH(){ return Math.round(window.innerHeight - 300); }
+function peekH(){ return Math.min(Math.round(window.innerHeight * 0.30), drawerMaxH()); }
+// Expanded tap state == max drag height: previously tap-expanded used
+// innerHeight-300 while dragging capped far lower, so the two disagreed
+// and expanded could bury the seg/playbar.
+function expandedH(){ return drawerMaxH(); }
 // Keep the geo point at the centre of the VISIBLE strip fixed when the
 // drawer grows/shrinks: visible centre moves delta/2, so pan content by
 // the same amount. Without this, expanding the drawer buried whatever
@@ -1738,6 +1837,7 @@ function setDrawer(state, px, pan = true){
   if (state === "collapsed"){ list.style.maxHeight = "0px"; sheet.classList.add("collapsed"); }
   else if (state === "peek"){ list.style.maxHeight = ""; }
   else if (state === "expanded"){ list.style.maxHeight = expandedH() + "px"; sheet.classList.add("expanded"); }
+  else if (px <= 2){ list.style.maxHeight = "0px"; sheet.classList.add("collapsed"); state = "collapsed"; }
   else { list.style.maxHeight = Math.max(0, Math.min(drawerMaxH(), Math.round(px))) + "px"; }
   drawerState = state;
   handle.setAttribute("aria-expanded", String(state !== "collapsed"));
@@ -1983,7 +2083,7 @@ function refreshChronoCards(t){
       meta = 'Was out from <b>' + fmtTime(c.outTime) + "</b>";
     }
     const html = '<h2><span class="dot c-' + color.slice(1) + '"></span>' + headline + "</h2>" +
-      '<div class="meta">' + meta + "</div>";
+      '<div class="meta">' + areaPrefix(c) + meta + "</div>";
     if (card._chronoHtml !== html){ card._chronoHtml = html; card.innerHTML = html; }
     card.style.borderLeftColor = color;
     card.style.opacity = opacity;
