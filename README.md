@@ -3,6 +3,27 @@
 A better front end for the City of Saskatoon's power outage data, running as a
 single Cloudflare Worker. No build step, no framework, ~17 KB.
 
+**Live demo: https://pauljones0.uk/outages**
+
+![Desktop view](docs/map.png)
+
+![Mobile view](docs/mobile.png)
+
+## Using the map
+
+- **Check your address**: type it in the box (top right) and hit Check — it
+  tells you whether the address falls inside a current outage polygon.
+- **Report an outage**: tap **⚡ Power out here** (or **✓ Power back** /
+  **🚦 Light out** for a dark traffic light). Your browser will ask for your
+  location; the report appears as a marker on the map and fades over
+  6 hours. One report per IP per 30 minutes; IPs are hashed, never stored,
+  and coordinates are rounded. Note: reporting here does *not* notify
+  Saskatoon Light & Power — to report an outage to the utility, call
+  **306-975-2414**.
+- **Feedback**: tap **💬 Feedback** to suggest improvements to the site
+  itself. Feedback is stored privately for the site operator, not shown on
+  the map. One per IP per hour.
+
 The City's official map is hard to read: overlapping feeder polygons, no
 sorting, no history. This map uses the same public data feed and adds:
 
