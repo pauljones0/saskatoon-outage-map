@@ -137,7 +137,7 @@ async function parcels(mode, serial) {
     serial, desc: c.desc, customersStillOut: c.curCust, customersAffected: c.initCust,
     parcelsInPolygon: feats.length,
     streets: Object.values(streets).sort((a, b) => b.parcels - a.parcels),
-  }), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=300" } });
+  }), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=120, s-maxage=120" } });
 }
 
 async function ipHash(request) {
@@ -196,7 +196,7 @@ async function province() {
     polygons: polys[o.Region] || [],
   }));
   return new Response(JSON.stringify({ outages, fetchedAt: new Date().toISOString() }),
-    { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=300" } });
+    { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=120, s-maxage=120" } });
 }
 async function listReports(env) {
   const list = await env.REPORTS.list({ prefix: "report:", limit: 500 });
@@ -303,7 +303,7 @@ export default {
       return new Response(PAGE, {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
-          "Cache-Control": "public, max-age=300",
+          "Cache-Control": "public, max-age=120, s-maxage=120",
           "X-Robots-Tag": "noindex, nofollow",
         },
       });
@@ -530,7 +530,7 @@ const PAGE = `<!doctype html>
   <div class="seg" role="group" aria-label="Which outages to show">
     <button data-mode="current" aria-pressed="true">Current</button>
     <button data-mode="scheduled" aria-pressed="false">Scheduled</button>
-    <button data-mode="last24" aria-pressed="false">24h</button><button data-mode="province" aria-pressed="false">Province</button>
+    <button data-mode="last24" aria-pressed="false">24h</button>
   </div>
   <div class="menu-wrap">
     <button id="report-btn" type="button" class="primary" hidden aria-haspopup="menu" aria-expanded="false">⚡ Report</button>
