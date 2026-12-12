@@ -530,7 +530,7 @@ const PAGE = `<!doctype html>
   <div class="seg" role="group" aria-label="Which outages to show">
     <button data-mode="current" aria-pressed="true">Current</button>
     <button data-mode="scheduled" aria-pressed="false">Scheduled</button>
-    <button data-mode="last24" aria-pressed="false">24h</button>
+    
   </div>
   <div class="menu-wrap">
     <button id="report-btn" type="button" class="primary" hidden aria-haspopup="menu" aria-expanded="false">⚡ Report</button>
