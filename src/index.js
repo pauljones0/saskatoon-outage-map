@@ -361,7 +361,7 @@ const PAGE = `<!doctype html>
 <meta property="og:type" content="website">
 <meta property="og:title" content="Saskatchewan Outages — is your power out?">
 <meta property="og:description" content="Check your address, see who is still out, and report power on or off. A clearer map of the City of Saskatoon's outage data.">
-<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://example.com/outages/og.jpg">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://pauljones0.uk/outages/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Saskatchewan Outages — is your power out?">
 <meta name="twitter:description" content="Check your address, see who is still out, and report power on or off.">
@@ -675,6 +675,7 @@ async function loadProvince(fly){
     if (/restored/i.test(o.latest)) continue;
     active++;
     const planned = /^planned$/i.test(o.planned);
+    if (mode === "scheduled" ? !planned : planned) continue;
     for (const poly of o.polygons){
     L.polygon(poly, { color: planned ? "#60a5fa" : "#f87171", weight:1.5, fillColor: planned ? "#60a5fa" : "#f87171", fillOpacity:.25 })
       .bindPopup("<b>" + esc(o.region) + "</b><br>" + esc(o.latest) + "<br><i>SaskPower, updated " + esc(o.updated) + "</i>")
@@ -799,7 +800,7 @@ document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   mode = b.dataset.mode; fittedOnce = false;
   document.getElementById("addr-result").hidden = true;
   document.querySelectorAll("[data-mode]").forEach(x=>x.setAttribute("aria-pressed", x===b));
-  load(); if (!provinceData) loadProvince().catch(()=>{});
+  load(); loadProvince().catch(()=>{});
 });
 document.getElementById("addr-form").onsubmit = async (e) => {
   e.preventDefault();
