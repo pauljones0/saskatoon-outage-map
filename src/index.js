@@ -396,7 +396,7 @@ const PAGE = `<!doctype html>
     #map { position:absolute; inset:0; height:100%; }
     #list { position:absolute; left:0; right:0; bottom:0; max-height:30dvh; overflow-y:auto;
             background:var(--bg); border-top:2px solid var(--line); border-radius:16px 16px 0 0;
-            box-shadow:0 -8px 30px rgba(0,0,0,.55); transition:max-height .25s ease; z-index:600; }
+            box-shadow:0 -8px 30px rgba(0,0,0,.55);  z-index:600; }
     #list.expanded { max-height:calc(100dvh - 190px); }
     #list.collapsed { max-height:52px; overflow:hidden; }
     #sheet { position:absolute; left:0; right:0; bottom:0; z-index:1000; display:flex; flex-direction:column;
@@ -427,7 +427,7 @@ const PAGE = `<!doctype html>
     <div class="stat hot"><b id="s-still">–</b> <span>still out</span></div>
     <div class="stat"><b id="s-affected">–</b> <span>affected</span></div>
   </div>
-  <div class="head-right"><span id="updated"></span><button id="feedback-btn" type="button" title="Suggest an improvement" aria-label="Suggest an improvement"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#e6edf3" stroke-width="2" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8z"/></svg></button><button id="auto" type="button" aria-pressed="true" title="Auto-update on — tap to pause" aria-label="Auto-update on, tap to pause"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true" style="display:block;margin:auto"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
+  <div class="head-right"><span id="updated"></span><a href="https://github.com/pauljones0/saskatoon-outage-map" target="_blank" rel="noopener" title="Source code on GitHub" aria-label="Source code on GitHub" style="display:flex"><svg width="20" height="20" viewBox="0 0 16 16" fill="#e6edf3" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a><button id="feedback-btn" type="button" title="Suggest an improvement" aria-label="Suggest an improvement"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#e6edf3" stroke-width="2" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8z"/></svg></button><button id="auto" type="button" aria-pressed="true" title="Auto-update on — tap to pause" aria-label="Auto-update on, tap to pause"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true" style="display:block;margin:auto"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
 </header>
 <div class="toolbar">
   <form id="addr-form">
@@ -469,7 +469,7 @@ const PAGE = `<!doctype html>
   <div id="sheet"><div id="handle" role="button" aria-label="Resize outage list" tabindex="0"></div><section id="list" aria-label="Outage list"></section></div>
   <section id="map" aria-label="Outage map"></section>
 </main>
-<footer>Data: City of Saskatoon outage feed (<a href="https://outages.saskatoon.ca/outages/Home/OutageMap">official map</a>), refreshed every minute. Shaded areas are the City's rough outage zones, not exact street boundaries. Unofficial site.</footer>
+
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const map = L.map("map", { preferCanvas:true, zoomControl:false }).setView([52.1332,-106.6700], 12);
@@ -533,8 +533,7 @@ async function load(){
   document.getElementById("s-outages").textContent = data.totals.outages;
   document.getElementById("s-still").textContent = data.totals.customersStillOut.toLocaleString();
   document.getElementById("s-affected").textContent = data.totals.customersAffected.toLocaleString();
-  document.getElementById("updated").textContent =
-    "Updated " + new Date(data.fetchedAt).toLocaleTimeString("en-CA",{hour:"numeric",minute:"2-digit",second:"2-digit"});
+  window._fetchedAt = Date.parse(data.fetchedAt); tickUpdated();
 
   const cases = [...data.cases].sort((a,b)=>
     (isOut(b)-isOut(a)) || b.curCust-a.curCust || b.initCust-a.initCust);
@@ -747,7 +746,6 @@ document.getElementById("feedback-form").onsubmit = async (e) => {
   out.textContent = r.ok ? "Thank you! 🙏 Feedback received — it helps make this map better for everyone." : (d.error || "Feedback failed.");
 };
 fetch("/outages/stats").then(r=>r.json()).then(d=>{
-  if (d.medianDurationMin) document.querySelector("footer").innerHTML +=
     " Typical outage so far: <b>" + d.medianDurationMin + " min</b> median across " + d.restoredCases + " restored cases we have archived.";
 }).catch(()=>{});
 const sheet = document.getElementById("sheet");
@@ -772,13 +770,19 @@ handle.addEventListener("pointerup", () => {
   const was = sheet.className;
   sheet.classList.remove("collapsed","expanded");
   if (!drag.moved) {
-    if (was.includes("collapsed")) {}
-    else if (was.includes("expanded")) sheet.classList.add("collapsed");
-    else sheet.classList.add("expanded");
+    if (was.includes("collapsed")) sheet.classList.add("expanded");
+    else if (was.includes("expanded")) {}
+    else sheet.classList.add("collapsed");
   } else if (h < 70) sheet.classList.add("collapsed");
   else if (h > window.innerHeight*0.45) sheet.classList.add("expanded");
   drag = null;
 });
+function tickUpdated(){
+  if (!window._fetchedAt) return;
+  const s = Math.max(0, Math.round((Date.now()-window._fetchedAt)/1000));
+  document.getElementById("updated").textContent = s < 60 ? s + "s ago" : Math.floor(s/60) + "m ago";
+}
+setInterval(tickUpdated, 1000);
 load();
 loadReports();
 document.getElementById("addr-locate").onclick = () => {
@@ -801,11 +805,11 @@ document.getElementById("addr-locate").onclick = () => {
 document.getElementById("logo-title").onclick = () => location.reload();
 // pull-to-refresh on the map
 let pullY = null;
-document.getElementById("map").addEventListener("touchstart", (e) => { pullY = e.touches[0].clientY; }, {passive:true});
-document.getElementById("map").addEventListener("touchmove", (e) => {
-  if (pullY !== null && e.touches[0].clientY - pullY > 110 && map.getZoom() <= 12){ pullY = null; load(); loadReports(); }
+document.body.addEventListener("touchstart", (e) => { pullY = e.touches[0].clientY; }, {passive:true});
+document.body.addEventListener("touchmove", (e) => {
+  if (pullY !== null && e.touches[0].clientY - pullY > 90){ pullY = null; load(); loadReports(); }
 }, {passive:true});
-document.getElementById("map").addEventListener("touchend", () => pullY = null);
+document.body.addEventListener("touchend", () => pullY = null);
 setTimeout(() => { map.invalidateSize(); }, 300);
 window.addEventListener("resize", () => map.invalidateSize());
 window.addEventListener("orientationchange", () => setTimeout(() => map.invalidateSize(), 300));
