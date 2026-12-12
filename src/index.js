@@ -7,6 +7,26 @@
 const UPSTREAM = "https://outages.saskatoon.ca/Outages/Home/UpdatePushpin";
 const MODES = { current: "", scheduled: "?M=s", last24: "?M=t" };
 
+// KV write budget (free tier: 1,000 puts/day; exceeded 2026-12-12, puts
+// blocked till the daily reset). Every REPORTS.put path, sustained-storm
+// worst case per day:
+//   city churn case puts   hard cap 2 per 15-min window        = 192
+//   city material/vanish   <=3 transitions/case x 50 cases     = 150
+//     (new, restore/zero-cross, vanish; dedupe-skip stops repeats
+//      while the index write is still coalescing)
+//   cron:state index       1 merged key (active+timeline+
+//     recent), at most every 5 min material / 15 min churn     = 288
+//   prov:history           every 15 min, state-change only
+//     (geometry/prune-only changes ride the next real change)  =  96
+//   cron:guard             1 per collapse streak, assumed <=20  =  20
+//   neighbour reports      2 puts each, assumed <=50/day       = 100
+//   feedback               1 put each, assumed <=10/day        =  10
+//   reports:index backfill one-time legacy only, 0 steady      =   0
+//   total                                                       <=856
+// Quiet days write ~nothing (all paths are write-on-change). Residuals
+// no design on this tier can hard-bound: a case flip-flopping status
+// >3x/day, upstream collapse flapping, or viral report volume.
+
 function decodeEntities(s) {
   return s
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">")
@@ -117,7 +137,12 @@ async function apiInner(mode, env) {
     // restored cases; add any not still in the feed (dedupe by serial,
     // active cases already counted via the feed).
     try {
-      const idx = (await env.REPORTS.get("recent:index", "json")) || [];
+      // Recent-restored index lives in the merged cron:state key (one KV
+      // put for all three cron indexes); legacy recent:index is the
+      // pre-merge fallback until the cron writes its first state.
+      const state = await env.REPORTS.get("cron:state", "json");
+      const idx = (state && Array.isArray(state.recent) ? state.recent
+        : await env.REPORTS.get("recent:index", "json")) || [];
       const now = Date.now();
       const counted = new Set(totals._counted || []);
       let extra = 0;
@@ -260,8 +285,8 @@ async function submitReport(request, env) {
     JSON.stringify({ until: now + (grief ? 900000 : 60000), hist: recent.slice(-8) }),
     { expirationTtl: grief ? 960 : 660 });
   if (grief) { delete _memo.reports; return json({ ok: true }); } // never publish grief-triggering report
-  await env.REPORTS.put("report:" + hash,
-    JSON.stringify({ lat, lng, kind, ts: now }), { expirationTtl: 21600 });
+  // No separate report:<hash> put: the index shard below is the record
+  // listing reads, so a second put per report was pure quota burn.
   // Index so listing is a few KV reads, not list + N gets. Sharded by hash
   // (8 shards): one shared index key meant two reports landing in the same
   // second read-modify-wrote over each other and one silently vanished
@@ -364,13 +389,14 @@ async function archiveProvince(env, now) {
   if (collapsed) {
     const guard = (await env.REPORTS.get("cron:guard", "json")) || {};
     const age = guard.provSince ? now - guard.provSince : null;
-    // Accept aged 15-25 minutes (4th five-minute run); older is stale.
-    if (age === null || age > 1500000) {
+    // Archiver runs every 15 min: accept a collapse still present on the
+    // next run (aged 12-40 min); older than that is a stale streak.
+    if (age === null || age > 2400000) {
       guard.provSince = now;
       await env.REPORTS.put("cron:guard", JSON.stringify(guard), { expirationTtl: 3600 });
       return;
     }
-    if (age < 900000) return;
+    if (age < 720000) return;
   }
   let changed = false;
   const seen = new Set();
@@ -379,9 +405,11 @@ async function archiveProvince(env, now) {
     let entry = store.regions[o.region];
     if (!entry) { entry = store.regions[o.region] = { region: o.region, polygons: o.polygons, history: [] }; }
     const last = entry.history[entry.history.length - 1];
-    const geomChanged = JSON.stringify(entry.polygons) !== JSON.stringify(o.polygons);
+    // Geometry-only change does not trigger a put (quota): polygons
+    // refresh on the next state change; the live map uses live geometry,
+    // archived geometry only feeds the scrubber.
     if (!last || !last.present || last.planned !== o.planned ||
-        last.latest !== o.latest || last.updated !== o.updated || geomChanged) {
+        last.latest !== o.latest || last.updated !== o.updated) {
       entry.history.push({ ts: now, present: true, planned: o.planned, latest: o.latest, updated: o.updated });
       entry.polygons = o.polygons;
       changed = true;
@@ -394,12 +422,14 @@ async function archiveProvince(env, now) {
       changed = true;
     }
   }
+  // Pruning alone never triggers a put (quota): it rides the next real
+  // change. Growth is bounded by state changes, so deferring is safe.
   const cutoff = now - 7 * 86400000;
   for (const [region, entry] of Object.entries(store.regions)) {
     const keepFrom = entry.history.findIndex(h => h.ts >= cutoff);
-    if (keepFrom > 1) { entry.history = entry.history.slice(keepFrom - 1); changed = true; }
+    if (keepFrom > 1) entry.history = entry.history.slice(keepFrom - 1);
     const last = entry.history[entry.history.length - 1];
-    if (last && !last.present && last.ts < cutoff) { delete store.regions[region]; changed = true; }
+    if (last && !last.present && last.ts < cutoff) delete store.regions[region];
   }
   if (changed) await env.REPORTS.put("prov:history", JSON.stringify(store));
 }
@@ -439,7 +469,10 @@ async function listReports(env) {
       const v = await env.REPORTS.get(k.name);
       if (v) { const r = JSON.parse(v); reports.push(r); backfill.push({ hash: k.name.slice(7), ...r }); }
     }
-    try { await env.REPORTS.put("reports:index", JSON.stringify(backfill)); } catch {}
+    // Only backfill when there is something to backfill: writing an
+    // empty index on every list call (no reports ever) burned quota.
+    if (backfill.length)
+      try { await env.REPORTS.put("reports:index", JSON.stringify(backfill)); } catch {}
   }
   reports = reports.map(r => ({ ...r, lat: Math.round(r.lat*1000)/1000, lng: Math.round(r.lng*1000)/1000 }));
   const rbody = JSON.stringify({ reports: reports.sort((a, b) => b.ts - a.ts) });
@@ -519,17 +552,20 @@ async function submitFeedback(request, env) {
   const text = String(body.text || "").trim().slice(0, 1000);
   if (text.length < 3) return json({ error: "feedback too short" }, 400);
   const hash = await ipHash(request, env);
-  if (await env.REPORTS.get("fbgate:" + hash))
+  // One put, not gate+record: the hour-bucketed key is both the
+  // one-per-IP-per-hour gate and the feedback record.
+  const fbKey = "feedback:" + Math.floor(Date.now() / 3600000) + ":" + hash;
+  if (await env.REPORTS.get(fbKey))
     return json({ error: "one feedback per IP per hour" }, 429);
-  await env.REPORTS.put("fbgate:" + hash, "1", { expirationTtl: 3600 });
-  await env.REPORTS.put("feedback:" + Date.now() + ":" + hash,
+  await env.REPORTS.put(fbKey,
     JSON.stringify({ text, ts: Date.now() }), { expirationTtl: 86400 * 90 });
   return json({ ok: true });
 }
 
 // City-dropped cases: once a case leaves the feed it used to vanish from
 // the timeline entirely, even though the KV archive had its full history.
-// The cron maintains timeline:index (dropped/restored cases, 7 days, with
+// The cron maintains a timeline index in cron:state (dropped/restored
+// cases, 7 days, with
 // geometry) so the scrubber can include them; geometry is archived from
 // now on (older entries may only have history, no rings/coords).
 function cityTimeString(ts) {
@@ -564,7 +600,9 @@ function archivedCase(e) {
 }
 async function history(env, serial, serials, dropped) {
   if (dropped) {
-    const idx = (await env.REPORTS.get("timeline:index", "json")) || [];
+    const state = await env.REPORTS.get("cron:state", "json");
+    const idx = (state && Array.isArray(state.timeline) ? state.timeline
+      : await env.REPORTS.get("timeline:index", "json")) || [];
     const cutoff = Date.now() - 7 * 86400000;
     const cases = idx.filter(c => (c.restoredAt || c.vanishedAt || 0) >= cutoff)
       .sort((a,b) => (b.restoredAt||0) - (a.restoredAt||0)).slice(0, 100);
@@ -667,11 +705,17 @@ export default {
     const cases = parseCases(xml);
     const now = Date.now();
     const recentIdx = new Map();
-    // Single active-index key instead of list+get-every-case every minute
-    // (KV free tier: 1k list ops/day; cron alone was 1440). Index holds
-    // last-seen summary per serial; full case entries are only read/written
-    // when a case actually changes or vanishes.
-    let active = await env.REPORTS.get("case:active", "json");
+    // Single merged cron:state key ({active, timeline, recent}) instead
+    // of three index keys: one put covers all three (see budget at top).
+    // Legacy case:active/timeline:index/recent:index are read only until
+    // the first merged state lands. Index holds last-seen summary per
+    // serial; full case entries are only read/written on real change.
+    const cronState = await env.REPORTS.get("cron:state", "json");
+    let active = (cronState && cronState.active) ||
+      await env.REPORTS.get("case:active", "json");
+    const storedRecent = (cronState && Array.isArray(cronState.recent))
+      ? cronState.recent
+      : await env.REPORTS.get("recent:index", "json");
     if (!active) { // one-time backfill from existing case entries
       active = {};
       try {
@@ -712,7 +756,9 @@ export default {
         if (age < 240000) return;
       } catch { return; }
     }
-    let timelineIdx = await env.REPORTS.get("timeline:index", "json");
+    let timelineIdx = (cronState && Array.isArray(cronState.timeline))
+      ? cronState.timeline
+      : await env.REPORTS.get("timeline:index", "json");
     let timelineChanged = false;
     if (!Array.isArray(timelineIdx)) { // one-time backfill from case archive
       timelineIdx = [];
@@ -735,17 +781,20 @@ export default {
     const seen = new Set();
     // Per-case KV writes are the storm-fragility: in a big storm dozens of
     // cases wiggle curCust every minute, and a put per wiggle blows the KV
-    // free-tier write budget (1k/day) and stretches the cron run until
-    // runs overlap. Material changes (new case, status change, hitting or
-    // leaving 0) persist immediately; churn (partial-count wiggles,
-    // geometry jitter) coalesces to at most one write per case per 3
-    // minutes. The active index summary stays current every minute (one
-    // write), and persisted* fields make a skipped/failed write retry on
-    // a later run instead of being lost. Puts run in parallel batches,
-    // not one awaited round-trip per case.
+    // free-tier write budget (1k/day; exceeded 2026-12-12). Material
+    // changes (new case, status change, hitting or leaving 0) persist
+    // immediately; churn (partial-count wiggles, geometry jitter)
+    // coalesces to at most one write per case per 15 minutes, hard-capped
+    // at 2 churn writes per 15-min window across all cases (oldest
+    // persisted first, so cases rotate). persisted* fields make a
+    // skipped/deferred/failed write retry on a later run instead of
+    // being lost; dedupe-skip in the job stops repeat puts while the
+    // merged index write is still coalescing. Puts run in parallel
+    // batches, not one awaited round-trip per case.
     const jobs = [];
     let materialAny = false;
-    const indexMinute = Math.floor(now / 60000) % 3 === 0;
+    const minute = Math.floor(now / 60000);
+    const indexMinute = minute % 15 === 0;
     const runJobs = async (list) => {
       for (let i = 0; i < list.length; i += 10)
         await Promise.allSettled(list.slice(i, i + 10).map(fn => fn()));
@@ -757,7 +806,7 @@ export default {
       if (timelineBySerial.delete(c.serial)) timelineChanged = true; // back in feed
       const material = !prev || !prev.persistedAt || prev.status !== c.status ||
         (c.curCust === 0) !== (prev.curCust === 0);
-      const churnDue = now - (prev?.persistedAt || 0) >= 180000;
+      const churnDue = now - (prev?.persistedAt || 0) >= 900000;
       const drifted = !prev || prev.persistedCust !== c.curCust ||
         prev.persistedGeomSig !== gs || prev.status !== c.status;
       const summaryChanged = !prev || prev.curCust !== c.curCust ||
@@ -771,14 +820,27 @@ export default {
       if (c.curCust > 0) a.restoredAt = null;
       if (summaryChanged || material) activeChanged = true;
       if (material) materialAny = true;
-      if (material || (indexMinute && churnDue && drifted)) { // churn only on index minutes, so persisted* lands with it
+      if (material || (indexMinute && churnDue && drifted)) { // churn only on 15-min windows, so persisted* lands with the index
         activeChanged = true;
-        jobs.push({ material, fn: async () => {
+        jobs.push({ material, persistedAt: prev?.persistedAt || 0, fn: async () => {
           try {
             const key = "case:" + c.serial;
-            const entry = (await env.REPORTS.get(key, "json")) ||
+            const stored = await env.REPORTS.get(key, "json");
+            const entry = stored ||
               { serial: c.serial, desc: c.desc, firstSeen: now, history: [] };
             const lastH = entry.history[entry.history.length - 1];
+            // Dedupe-skip the put itself: while the merged index write
+            // coalesces (up to 5 min), stored persisted* stays stale and
+            // the same material change re-detects every minute. If the
+            // stored entry already says exactly this, writing it again
+            // is pure quota burn.
+            if (stored && lastH && lastH.curCust === c.curCust &&
+                lastH.status === c.status && geomSig(entry) === gs &&
+                !entry.vanishedAt &&
+                (c.curCust > 0 ? !entry.restoredAt : !!entry.restoredAt)) {
+              a.persistedAt = now; a.persistedCust = c.curCust; a.persistedGeomSig = gs;
+              return;
+            }
             // Dedupe: an overlapping cron run or a retried write must not
             // append the same state twice.
             if (!lastH || lastH.curCust !== c.curCust || lastH.status !== c.status)
@@ -799,12 +861,15 @@ export default {
         } });
       }
     }
-    // Storm cap: at most 30 per-case writes per minute, material first.
-    // Deferred cases keep stale persisted* in the stored index, so the
-    // next run retries them; nothing is lost, writes just spread out
-    // instead of one storm minute eating the KV daily write budget.
-    jobs.sort((a, b) => (b.material ? 1 : 0) - (a.material ? 1 : 0));
-    await runJobs(jobs.slice(0, 30).map(j => j.fn));
+    // Storm caps: material at most 30 writes/minute (burst spread),
+    // churn hard-capped at 2 per 15-min window, oldest persisted first
+    // so cases rotate through windows. Deferred cases keep stale
+    // persisted* in the stored index, so a later run retries them;
+    // nothing is lost, writes just spread under the daily budget.
+    const materialJobs = jobs.filter(j => j.material).slice(0, 30);
+    const churnJobs = jobs.filter(j => !j.material)
+      .sort((a, b) => a.persistedAt - b.persistedAt).slice(0, 2);
+    await runJobs([...materialJobs, ...churnJobs].map(j => j.fn));
     for (const c of cases) {
       if (c.curCust === 0) {
         const rt = parseOutTime(c.restoreTime) ?? active[c.serial].restoredAt ?? now;
@@ -824,7 +889,11 @@ export default {
         try {
           const e = await env.REPORTS.get("case:" + serial, "json");
           if (e && e.history.length) {
-            if (a.curCust > 0 && !e.vanishedAt) {
+            // Stored entry already restored (index write still
+            // coalescing, so a.curCust is stale >0): not a vanish,
+            // no put — just the timeline snapshot below.
+            const alreadyRestored = e.history[e.history.length - 1].curCust === 0;
+            if (a.curCust > 0 && !e.vanishedAt && !alreadyRestored) {
               const lastH = e.history[e.history.length - 1];
               e.vanishedAt = now;
               if (!e.restoredAt) e.restoredAt = now;
@@ -839,6 +908,7 @@ export default {
               if (ac) { timelineBySerial.set(serial, ac); timelineChanged = true; }
             }
             a.restoredAt = e.restoredAt || a.restoredAt || now;
+            if (alreadyRestored) a.curCust = 0;
           } else if (a.curCust > 0) {
             a.restoredAt = a.restoredAt || now;
           }
@@ -855,39 +925,35 @@ export default {
         recentIdx.set(serial, { serial, initCust: a.initCust || 0, restoredAt: rt });
       else if (a.curCust === 0) { delete active[serial]; activeChanged = true; }
     }
-    // Index writes: each at most once per run, only on change, in
-    // parallel. A failed one is rebuilt next run (writes are idempotent).
-    const indexWrites = [];
-    // Index coalescing: summary-only churn writes indexes at most every
-    // 3rd minute (1440 cron runs/day vs 1k KV writes/day free tier);
-    // material changes (new/restored/vanished) write immediately. A
-    // skipped summary write is recomputed next run from the stored
-    // index, so it lands at the next due minute, not lost.
-    const indexDue = materialAny || indexMinute;
-    if (activeChanged && indexDue)
-      indexWrites.push(env.REPORTS.put("case:active", JSON.stringify(active), { expirationTtl: 86400 * 90 }));
-    {
-      const cutoff = now - 7 * 86400000;
-      const kept = [...timelineBySerial.values()]
-        .filter(c => (c.restoredAt || c.vanishedAt || 0) >= cutoff)
-        .sort((a,b) => (b.restoredAt||0) - (a.restoredAt||0)).slice(0, 100);
-      if (kept.length !== timelineBySerial.size) timelineChanged = true;
-      if (timelineChanged && indexDue)
-        indexWrites.push(env.REPORTS.put("timeline:index", JSON.stringify(kept), { expirationTtl: 86400 * 8 }));
+    // One merged index write (cron:state = active+timeline+recent),
+    // coalesced: material changes land within 5 minutes, churn-only
+    // within 15. Previously three keys with material-immediate writes
+    // could put case:active alone up to 1,440x/day. A skipped write is
+    // recomputed next run from the stored state (dedupe-skip above
+    // stops repeat case puts meanwhile), so it lands at the next due
+    // minute, not lost. Readers filter timeline/recent by age, so the
+    // 90-day TTL on the merged key is safe.
+    const cutoff = now - 7 * 86400000;
+    const keptTimeline = [...timelineBySerial.values()]
+      .filter(c => (c.restoredAt || c.vanishedAt || 0) >= cutoff)
+      .sort((a,b) => (b.restoredAt||0) - (a.restoredAt||0)).slice(0, 100);
+    if (keptTimeline.length !== timelineBySerial.size) timelineChanged = true;
+    const recentArr = [...recentIdx.values()]
+      .filter(r => now - r.restoredAt < 6 * 3600000)
+      .sort((a, b) => a.serial.localeCompare(b.serial)).slice(-500);
+    const recentChanged =
+      JSON.stringify(recentArr) !== JSON.stringify(storedRecent || []);
+    const indexDue = indexMinute || (materialAny && minute % 5 === 0);
+    if (indexDue && (activeChanged || timelineChanged || recentChanged)) {
+      try {
+        await env.REPORTS.put("cron:state", JSON.stringify({
+          active, timeline: keptTimeline, recent: recentArr, updatedAt: now,
+        }), { expirationTtl: 86400 * 90 });
+      } catch {} // rebuilt next run; writes are idempotent
     }
-    if (indexDue) indexWrites.push((async () => {
-      const idxArr = [...recentIdx.values()]
-        .filter(r => now - r.restoredAt < 6 * 3600000)
-        .sort((a, b) => a.serial.localeCompare(b.serial)).slice(-500);
-      const idxJson = JSON.stringify(idxArr);
-      const prevIdx = await env.REPORTS.get("recent:index");
-      if (prevIdx !== idxJson)
-        await env.REPORTS.put("recent:index", idxJson, { expirationTtl: 86400 });
-    })());
-    await Promise.allSettled(indexWrites);
     try {
       const schedMin = new Date(event.scheduledTime || now).getUTCMinutes();
-      if (schedMin % 5 === 0) await archiveProvince(env, now);
+      if (schedMin % 15 === 0) await archiveProvince(env, now);
     } catch {}
   },
   async fetch(request, env) {

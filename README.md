@@ -60,9 +60,11 @@ single Cloudflare Worker. No build step, no framework.
 - **Share links**: mode, scrubbed timeline moment, and a hand-moved
   camera live in the URL (`?mode=scheduled`, `?t=<epoch seconds>`,
   `?lat=&lng=&z=`); the live view is the clean bare URL.
-- **Archiving**: a cron snapshots both feeds into KV (write-on-change,
-  per-case churn coalesced to one write per case per 3 minutes, to stay
-  inside Cloudflare's free tier), building the timeline,
+- **Archiving**: a cron snapshots both feeds into KV (write-on-change;
+  material changes immediate, per-case churn coalesced to 15 minutes and
+  hard-capped per window, all cron indexes merged into one key — worst
+  case ~856 of the free tier's 1,000 KV puts/day, see the budget table
+  at the top of `src/index.js`), building the timeline,
   restore-duration stats, and a 6-hour "affected" index that survives the
   City dropping restored cases from its feed. SaskPower has no history
   feed, so its archive starts whenever you deploy.
