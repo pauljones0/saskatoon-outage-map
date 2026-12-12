@@ -276,8 +276,19 @@ const PAGE = `<!doctype html>
     background:#1a212d; color:var(--text); padding:.34rem .95rem; }
   .toolbar button { cursor:pointer; }
   .toolbar button[aria-pressed="true"] { background:#2563eb; border-color:#2563eb; color:#fff; }
-  .toolbar form { display:flex; gap:.45rem; margin-left:auto; }
-  .toolbar input { width:min(300px,55vw); }
+  .toolbar form { display:flex; gap:.45rem; flex:1 1 260px; }
+  .toolbar input { flex:1; min-width:0; font-size:1rem; padding:.5rem 1rem; }
+  .seg { display:flex; background:#1a212d; border:1px solid #2e3949; border-radius:999px; padding:2px; }
+  .seg button { border:none; background:transparent; padding:.3rem .8rem; }
+  .seg button[aria-pressed="true"] { background:#2563eb; color:#fff; }
+  .primary { background:#b45309 !important; border-color:#b45309 !important; color:#fff !important; font-weight:700; }
+  .menu-wrap { position:relative; }
+  .menu { position:absolute; right:0; top:calc(100% + 6px); z-index:900; display:flex; flex-direction:column;
+          gap:.3rem; background:var(--panel); border:1px solid var(--line); border-radius:14px;
+          padding:.5rem; box-shadow:0 12px 40px rgba(0,0,0,.6); min-width:210px; }
+  .menu[hidden] { display:none; }
+  .menu button { text-align:left; }
+  .menu-note { font-size:.78rem; color:var(--dim); padding:.2rem .4rem; }
   #addr-result { width:100%; font-size:.88rem; color:var(--dim); }
   #addr-result b { color:var(--text); }
   main { display:grid; grid-template-columns:360px 1fr; height:calc(100dvh - 132px); }
@@ -305,12 +316,10 @@ const PAGE = `<!doctype html>
     header h1 { font-size:1rem; width:100%; }
     .stat b { font-size:1.1rem; }
     #updated { font-size:.75rem; }
-    .toolbar { flex-wrap:nowrap; overflow-x:auto; padding:.45rem .8rem; scrollbar-width:none; }
-    .toolbar::-webkit-scrollbar { display:none; }
-    .toolbar button { flex:0 0 auto; padding:.32rem .8rem; font-size:.9rem; }
-    .toolbar form { flex:0 0 auto; margin-left:.2rem; }
-    .toolbar input { width:150px; }
-    #addr-result { flex:0 0 auto; }
+    .toolbar { padding:.5rem .8rem; }
+    .toolbar form { flex:1 1 100%; }
+    .toolbar button { padding:.4rem .85rem; font-size:.92rem; }
+    main { height:calc(100dvh - 168px) !important; }
     main { display:block; position:relative; height:calc(100dvh - 128px); }
     #map { position:absolute; inset:0; height:100%; }
     #list { position:absolute; left:0; right:0; bottom:0; max-height:38dvh; overflow-y:auto;
@@ -335,19 +344,32 @@ const PAGE = `<!doctype html>
   <div id="updated"></div>
 </header>
 <div class="toolbar">
-  <button data-mode="current" aria-pressed="true">Current</button>
-  <button data-mode="scheduled" aria-pressed="false">Scheduled</button>
-  <button data-mode="last24" aria-pressed="false">Last 24 hours</button>
-  <button id="fit" type="button">Fit to outages</button>
-  <button id="heat" type="button" aria-pressed="false" title="Estimated probability an address is dark, from overlapping polygons + reports">Estimated dark area</button>
-  <button data-report="out" type="button" title="Report power out at my location">⚡ Power out here</button>
-  <button data-report="back" type="button" title="Report power back at my location">✓ Power back</button>
-  <button data-report="light" type="button" title="Report a dark traffic light at my location">🚦 Light out</button>
-  <button id="feedback-btn" type="button" title="Suggest an improvement to this site">💬 Feedback</button>
   <form id="addr-form">
-    <input id="addr" type="search" placeholder="Check an address…" autocomplete="street-address">
+    <input id="addr" type="search" placeholder="Enter your address…" autocomplete="street-address">
     <button type="submit">Check</button>
   </form>
+  <div class="seg" role="group" aria-label="View">
+    <button data-mode="current" aria-pressed="true">Current</button>
+    <button data-mode="scheduled" aria-pressed="false">Scheduled</button>
+    <button data-mode="last24" aria-pressed="false">24h</button>
+  </div>
+  <div class="menu-wrap">
+    <button id="report-btn" type="button" class="primary">⚡ Report</button>
+    <div class="menu" id="report-menu" hidden>
+      <button data-report="out" type="button">Power out here</button>
+      <button data-report="back" type="button">Power back</button>
+      <button data-report="light" type="button">Traffic light out</button>
+      <div class="menu-note" id="report-note">Uses your location, or the address you checked.</div>
+    </div>
+  </div>
+  <div class="menu-wrap">
+    <button id="layers-btn" type="button">Layers ▾</button>
+    <div class="menu" id="layers-menu" hidden>
+      <button id="fit" type="button">Fit to outages</button>
+      <button id="heat" type="button" aria-pressed="false">Estimated dark area</button>
+    </div>
+  </div>
+  <button id="feedback-btn" type="button" title="Suggest an improvement to this site">💬</button>
   <div id="addr-result" hidden></div>
 </div>
 <main>
@@ -525,6 +547,8 @@ document.getElementById("addr-form").onsubmit = async (e) => {
     const hits = await r.json();
     if (!hits.length){ out.textContent = "Address not found."; return; }
     const lat = +hits[0].lat, lng = +hits[0].lon;
+    checkedPoint = { lat, lng };
+    document.getElementById("report-note").textContent = "Reporting for: " + q;
     L.marker([lat,lng]).addTo(map).bindPopup(esc(hits[0].display_name)).openPopup();
     map.setView([lat,lng], 15);
     const inside = lastCases.filter(c => c.polygon.length>=3 && pointInPolygon(lat,lng,c.polygon));
@@ -596,19 +620,37 @@ async function loadReports(){
     }
   } catch {}
 }
+let checkedPoint = null;
+function toggleMenu(id){
+  for (const m of document.querySelectorAll(".menu"))
+    m.hidden = (m.id !== id) ? true : !m.hidden;
+}
+document.getElementById("report-btn").onclick = () => toggleMenu("report-menu");
+document.getElementById("layers-btn").onclick = () => toggleMenu("layers-menu");
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".menu-wrap"))
+    document.querySelectorAll(".menu").forEach(m => m.hidden = true);
+});
+async function sendReport(kind, lat, lng){
+  const out = document.getElementById("addr-result");
+  const r = await fetch("/outages/report", { method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({ lat, lng, kind }) });
+  const d = await r.json();
+  out.hidden = false;
+  out.textContent = r.ok ? "Thank you! 🙏 Your report is on the map and helps neighbours see what\u2019s really dark. It fades over 6 hours."
+    : (d.error || "Report failed.");
+  if (r.ok) loadReports();
+}
 document.querySelectorAll("[data-report]").forEach(b => b.onclick = () => {
   const kind = b.dataset.report;
+  document.querySelectorAll(".menu").forEach(m => m.hidden = true);
   const out = document.getElementById("addr-result");
+  if (checkedPoint){ sendReport(kind, checkedPoint.lat, checkedPoint.lng); return; }
   out.hidden = false; out.textContent = "Getting your location…";
-  navigator.geolocation.getCurrentPosition(async (pos) => {
-    const r = await fetch("/outages/report", { method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({ lat: pos.coords.latitude, lng: pos.coords.longitude, kind }) });
-    const d = await r.json();
-    out.textContent = r.ok ? "Thank you! 🙏 Your report is on the map and helps neighbours see what\u2019s really dark. It fades over 6 hours."
-      : (d.error || "Report failed.");
-    if (r.ok) loadReports();
-  }, () => { out.textContent = "Location unavailable — enable location to report."; },
-  { enableHighAccuracy:true, timeout:10000 });
+  navigator.geolocation.getCurrentPosition(
+    (pos) => sendReport(kind, pos.coords.latitude, pos.coords.longitude),
+    () => { out.textContent = "Location unavailable — enter your address above, check it, then report."; },
+    { enableHighAccuracy:true, timeout:10000 });
 });
 document.getElementById("feedback-btn").onclick = async () => {
   const text = prompt("How could this map be better?");
