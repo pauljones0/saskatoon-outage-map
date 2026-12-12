@@ -44,7 +44,7 @@ function parseCases(xml) {
     const coords = field(b, "COORDLIST")
       .split(",").map(Number).filter((n) => Number.isFinite(n));
     const polygon = [];
-    for (let i = 0; i + 1 < coords.length; i += 2) polygon.push([coords[i], coords[i + 1]]);
+    for (let i = 0; i + 1 < coords.length; i += 2) polygon.push([Math.round(coords[i]*1e5)/1e5, Math.round(coords[i+1]*1e5)/1e5]);
     const serial0 = field(b, "SERIAL").replace(/^\*/, "");
     const type0 = field(b, "TYPE");
     const existing = cases.find(c => c.serial === serial0);
@@ -110,7 +110,7 @@ async function api(mode, env) {
     totals,
     cases,
   });
-  const headers = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=0, s-maxage=45" };
+  const headers = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=20, s-maxage=45, stale-while-revalidate=60" };
   _memo["api:"+mode] = { ts: Date.now(), body, headers };
   return new Response(body, { headers });
 }
@@ -179,7 +179,7 @@ async function parcels(mode, serial) {
     serial, desc: c.desc, customersStillOut: c.curCust, customersAffected: c.initCust,
     parcelsInPolygon: feats.length,
     streets: Object.values(streets).sort((a, b) => b.parcels - a.parcels),
-  }), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=0, s-maxage=300" } });
+  }), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=120, s-maxage=300, stale-while-revalidate=300" } });
 }
 
 async function ipHash(request, env) {
@@ -236,7 +236,7 @@ async function fetchProvinceOutages(fresh) {
   for (const m of kml.matchAll(/<Placemark>([\s\S]*?)<\/Placemark>/g)) {
     const name = (m[1].match(/<name>([^<]*)<\/name>/) || [])[1] || "";
     const coords = (m[1].match(/<coordinates>([\s\S]*?)<\/coordinates>/) || [])[1] || "";
-    const pts = coords.trim().split(/\s+/).map(p => { const [lng, lat] = p.split(",").map(Number); return [lat, lng]; })
+    const pts = coords.trim().split(/\s+/).map(p => { const [lng, lat] = p.split(",").map(Number); return [Math.round(lat*1e5)/1e5, Math.round(lng*1e5)/1e5]; })
       .filter(p => Number.isFinite(p[0]));
     if (pts.length >= 3) (polys[name] = polys[name] || []).push(pts.length > 60 ? pts.filter((_, i) => i % 3 === 0) : pts);
   }
@@ -252,7 +252,7 @@ async function province() {
   const hit = _memo.province; if (hit && Date.now()-hit.ts < 300000) return new Response(hit.body, { headers: hit.headers });
   const outages = await fetchProvinceOutages();
   const pbody = JSON.stringify({ outages, fetchedAt: new Date().toISOString() });
-  const pheaders = { "Content-Type": "application/json", "Cache-Control": "public, max-age=0, s-maxage=300" };
+  const pheaders = { "Content-Type": "application/json", "Cache-Control": "public, max-age=120, s-maxage=300, stale-while-revalidate=300" };
   _memo.province = { ts: Date.now(), body: pbody, headers: pheaders };
   return new Response(pbody, { headers: pheaders });
 }
@@ -304,7 +304,7 @@ async function provinceHistory(env) {
   for (const r of regions) if (r.history.length)
     since = since === null ? r.history[0].ts : Math.min(since, r.history[0].ts);
   const body = JSON.stringify({ regions, since, fetchedAt: new Date().toISOString() });
-  const headers = { "Content-Type": "application/json", "Cache-Control": "public, max-age=0, s-maxage=60" };
+  const headers = { "Content-Type": "application/json", "Cache-Control": "public, max-age=30, s-maxage=60, stale-while-revalidate=120" };
   _memo.provHistory = { ts: Date.now(), body, headers };
   return new Response(body, { headers });
 }
@@ -327,7 +327,7 @@ async function listReports(env) {
     try { await env.REPORTS.put("reports:index", JSON.stringify(backfill), { expirationTtl: 21600 }); } catch {}
   }
   const rbody = JSON.stringify({ reports: reports.sort((a, b) => b.ts - a.ts) });
-  const rheaders = { "Content-Type": "application/json", "Cache-Control": "public, max-age=0, s-maxage=30" };
+  const rheaders = { "Content-Type": "application/json", "Cache-Control": "public, max-age=15, s-maxage=30, stale-while-revalidate=60" };
   _memo.reports = { ts: Date.now(), body: rbody, headers: rheaders };
   return new Response(rbody, { headers: rheaders });
 }
@@ -679,7 +679,9 @@ const PAGE = `<!doctype html>
   dialog .dialog-actions button { min-height:44px; padding:.55rem 1.1rem; }
   #auto { border:none; background:transparent; color:#4ade80; font-size:1.15rem; padding:0; width:28px; height:28px; line-height:28px; text-align:center; transform-origin:50% 50%;
           text-shadow:0 0 8px rgba(74,222,128,.8); }
-  #auto.busy { animation:spin 1s linear infinite; }
+  #auto[aria-pressed="true"] { animation:spin 3s linear infinite; }
+  #auto[aria-pressed="true"].busy { animation-duration:.7s; }
+  @media (prefers-reduced-motion: reduce){ #auto[aria-pressed="true"]{ animation-duration:6s; } }
   #auto[aria-pressed="false"] { color:#8b98a9; animation:none; text-shadow:none; }
   @keyframes spin { to { transform:rotate(360deg); } }
   button { min-height:40px; }
@@ -2019,7 +2021,8 @@ document.getElementById("play-btn").onclick = (e) => {
 function tickUpdated(){
   if (!window._fetchedAt) return;
   const s = Math.max(0, Math.round((Date.now()-window._fetchedAt)/1000));
-  document.getElementById("updated").textContent = s < 60 ? s + "s ago" : Math.floor(s/60) + "m ago";
+  const t = s < 60 ? s + "s ago" : Math.floor(s/60) + "m ago";
+  const el = document.getElementById("updated"); if (el.textContent !== t) el.textContent = t;
 }
 setInterval(tickUpdated, 1000);
 load();
@@ -2192,8 +2195,8 @@ document.getElementById("auto").onclick = (e) => {
   clearInterval(autoTimer);
   if (on){ load(); autoTimer = setInterval(() => { if (!document.hidden) load(); }, 60000); }
 };
-setInterval(() => { if (!document.hidden && document.getElementById("auto").getAttribute("aria-pressed") === "true") loadReports(); }, 60000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden){ load(); loadReports(); } });
+setInterval(() => { if (!document.hidden && mode === "current" && !chronoActive && document.getElementById("auto").getAttribute("aria-pressed") === "true") loadReports(); }, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && document.getElementById("auto").getAttribute("aria-pressed") === "true"){ load(); loadReports(); } });
 </script>
 </body>
 </html>`;
