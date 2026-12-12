@@ -769,10 +769,10 @@ function renderHeat(){
       if (d > 0.004) continue;
       const ageH = (Date.now()-rep.ts)/3600000;
       const w = Math.max(0, 1-ageH/6) * (1-d/0.004);
-      if (rep.kind === "out" || rep.kind === "light") score += 400*w;
-      if (rep.kind === "back") score -= 600*w;
+      if (rep.kind === "out") score += 15*w;
+      if (rep.kind === "back") score -= 15*w;
     }
-    if (score <= 5) continue;
+    if (score <= 0.2) continue;
     const t = Math.min(1, Math.log10(score) / 3); // log scale
     const color = t > 0.66 ? "#ef4444" : t > 0.4 ? "#f97316" : "#facc15";
     L.rectangle([[la,ln],[la+step,ln+step]],
