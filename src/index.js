@@ -319,11 +319,11 @@ const PAGE = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Is your power out in Saskatoon? Check your address, see how many neighbours are still out, and report power on or off.">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Saskatoon Outages — is your power out?">
+<meta property="og:title" content="Saskatchewan Outages — is your power out?">
 <meta property="og:description" content="Check your address, see who is still out, and report power on or off. A clearer map of the City of Saskatoon's outage data.">
 <meta property="og:image:width" content="1600"><meta property="og:image:height" content="1000"><meta property="og:image" content="https://raw.githubusercontent.com/pauljones0/saskatoon-outage-map/main/docs/map.png">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Saskatoon Outages — is your power out?">
+<meta name="twitter:title" content="Saskatchewan Outages — is your power out?">
 <meta name="twitter:description" content="Check your address, see who is still out, and report power on or off.">
 <meta name="twitter:image" content="https://raw.githubusercontent.com/pauljones0/saskatoon-outage-map/main/docs/map.png">
 <meta name="theme-color" content="#0d1117">
@@ -331,7 +331,7 @@ const PAGE = `<!doctype html>
 <link rel="preconnect" href="https://unpkg.com">
 <link rel="preconnect" href="https://server.arcgisonline.com">
 <meta name="robots" content="noindex, nofollow">
-<title>Saskatoon Outages</title>
+<title>Saskatchewan Outages</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
   :root { color-scheme: dark; --bg:#0c0f14; --panel:#12161e; --line:#232b38; --text:#e8ecf2; --dim:#8d99ab; }
@@ -508,7 +508,7 @@ const PAGE = `<!doctype html>
 </head>
 <body>
 <header>
-  <h1 id="logo-title" title="Refresh" style="cursor:pointer"><svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="10" fill="#14532d"/><path d="M6 34 Q24 20 42 34" stroke="#fbbf24" stroke-width="3" fill="none"/><path d="M10 34v-8M18 34V22M26 34V20M34 34v-9M40 34v-6" stroke="#e6edf3" stroke-width="2"/><path d="M24 6 l3 7 h-6 z" fill="#fde68a"/><path d="M24 13v7" stroke="#fde68a" stroke-width="2"/></svg> Saskatoon Outages</h1>
+  <h1 id="logo-title" title="Refresh" style="cursor:pointer"><svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="10" fill="#14532d"/><path d="M6 34 Q24 20 42 34" stroke="#fbbf24" stroke-width="3" fill="none"/><path d="M10 34v-8M18 34V22M26 34V20M34 34v-9M40 34v-6" stroke="#e6edf3" stroke-width="2"/><path d="M24 6 l3 7 h-6 z" fill="#fde68a"/><path d="M24 13v7" stroke="#fde68a" stroke-width="2"/></svg> Saskatchewan Outages</h1>
   <div class="stats">
     <div class="stat"><b id="s-outages">–</b> <span>cases</span></div>
     <div class="stat hot"><b id="s-still">–</b> <span>still out</span></div>
@@ -621,7 +621,7 @@ function pointInPolygon(lat, lng, poly){
 
 let provinceLayer = L.layerGroup();
 let provinceData = null;
-async function loadProvince(){
+async function loadProvince(fly){
   let d;
   try { const r = await fetch("/outages/province"); if (!r.ok) throw 0; d = await r.json(); }
   catch { showToast("⚠️ Couldn't load SaskPower areas — try again"); return; }
@@ -641,7 +641,7 @@ async function loadProvince(){
     }
   }
   provinceLayer.addTo(map);
-  if (bounds.length) map.flyToBounds(bounds, { padding:[20,20] });
+  if (fly && bounds.length) map.flyToBounds(bounds, { padding:[20,20] });
   showToast(active + " SaskPower areas out across Saskatchewan");
 }
 async function load(){ try { return await loadInner(); } catch(e){ showToast('⚠️ Could not refresh — showing last data'); } }
@@ -742,7 +742,7 @@ document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   mode = b.dataset.mode; fittedOnce = false;
   document.getElementById("addr-result").hidden = true;
   document.querySelectorAll("[data-mode]").forEach(x=>x.setAttribute("aria-pressed", x===b));
-  if (mode === "province") loadProvince(); else { map.removeLayer(provinceLayer); load(); }
+  if (mode === "province") loadProvince(true); else { map.removeLayer(provinceLayer); load(); }
 });
 document.getElementById("addr-form").onsubmit = async (e) => {
   e.preventDefault();
@@ -1021,6 +1021,7 @@ function tickUpdated(){
 setInterval(tickUpdated, 1000);
 load();
 loadReports();
+loadProvince().catch(()=>{});
 document.getElementById("addr-locate").onclick = () => {
   const out = document.getElementById("addr-result");
   out.hidden = false; out.textContent = "Finding your location…";
