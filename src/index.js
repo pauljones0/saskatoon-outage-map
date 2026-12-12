@@ -46,10 +46,11 @@ function parseCases(xml) {
     const polygon = [];
     for (let i = 0; i + 1 < coords.length; i += 2) polygon.push([coords[i], coords[i + 1]]);
     const serial0 = field(b, "SERIAL").replace(/^\*/, "");
+    const type0 = field(b, "TYPE");
     const existing = cases.find(c => c.serial === serial0);
-    if (existing) { existing.polygons.push(polygon); continue; }
+    if (existing) { existing.polygons.push(polygon); existing.types.push(type0); continue; }
     cases.push({
-      polygons: [polygon],
+      polygons: [polygon], types: [type0],
       serial: field(b, "SERIAL").replace(/^\*/, ""),
       desc: field(b, "DESC"),
       notes: field(b, "NOTES"),
