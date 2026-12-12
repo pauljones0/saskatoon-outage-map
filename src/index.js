@@ -189,7 +189,7 @@ async function province() {
       .filter(p => Number.isFinite(p[0]));
     if (pts.length >= 3) (polys[name] = polys[name] || []).push(pts.length > 60 ? pts.filter((_, i) => i % 3 === 0) : pts);
   }
-  const seen = new Set(); const outages = (j.Outages || []).filter(o => !seen.has(o.OutageId) && seen.add(o.OutageId)).map(o => ({
+  const seen = new Set(); const outages = (j.Outages || []).filter(o => !seen.has(o.Region) && seen.add(o.Region)).map(o => ({
     id: o.OutageId, region: o.Region, planned: o.Planned,
     latest: o.Alerts && o.Alerts[0] ? o.Alerts[0].Message.trim() : "",
     updated: o.Alerts && o.Alerts[0] ? o.Alerts[0].CreateDate : "",
