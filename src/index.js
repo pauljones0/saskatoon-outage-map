@@ -613,9 +613,10 @@ const PAGE = `<!doctype html>
     border:1px solid rgba(255,255,255,.14); border-radius:14px; box-shadow:0 12px 36px rgba(0,0,0,.6); }
   .leaflet-popup-tip { background:rgba(18,24,34,.96); }
   .leaflet-popup-close-button { color:#a7b3c4 !important; }
-  .me-dot-wrap { background:none; border:none; }
-  .me-dot { display:block; width:18px; height:18px; border-radius:50%;
-    background:#2563eb; border:3px solid #fff; box-shadow:0 2px 10px rgba(0,0,0,.6); }
+  .me-dot-wrap { background:none; border:none; pointer-events:none; }
+  .me-dot { display:block; width:20px; height:20px; border-radius:50%; box-sizing:border-box;
+    background:#2f7bff; border:3px solid #fff;
+    box-shadow:0 1px 4px rgba(0,0,0,.55), 0 0 0 1px rgba(0,0,0,.25); }
   @media (max-width:760px) {
     header { padding:.5rem .8rem; gap:.2rem .9rem; }
     header h1 { font-size:1rem; width:100%; }
@@ -853,6 +854,14 @@ document.addEventListener("keydown", (e) => {
 // (overlayPane is z400), so overlaps read as a pale wash, not double-red.
 map.createPane("provincePane");
 map.getPane("provincePane").style.zIndex = 350;
+// User dot always on top: ring above province(350)/city+reports(400),
+// dot above everything except popups(700), in Current/Scheduled/timeline.
+map.createPane("meRingPane");
+map.getPane("meRingPane").style.zIndex = 450;
+map.getPane("meRingPane").style.pointerEvents = "none";
+map.createPane("mePane");
+map.getPane("mePane").style.zIndex = 650;
+map.getPane("mePane").style.pointerEvents = "none";
 
 let layer = L.layerGroup().addTo(map);
 let chronoLayer = L.layerGroup(), chronoActive = false;
@@ -1260,11 +1269,13 @@ function markPoint(lat, lng, accuracy){
   if (window._meMarker) map.removeLayer(window._meMarker);
   if (window._meRing) map.removeLayer(window._meRing);
   window._meRing = accuracy && accuracy > 30
-    ? L.circle([lat,lng], { radius: Math.min(accuracy, 150), color:"#60a5fa", weight:1,
-        opacity:.5, fillColor:"#60a5fa", fillOpacity:.08, interactive:false }).addTo(map) : null;
-  // divIcon, not circleMarker: SVG paths scale up hugely mid-flyTo zoom.
-  window._meMarker = L.marker([lat,lng], { icon: L.divIcon({ className:"me-dot-wrap",
-    html:'<span class="me-dot"></span>', iconSize:[22,22], iconAnchor:[11,11] }),
+    ? L.circle([lat,lng], { pane:"meRingPane", radius: Math.min(accuracy, 150), color:"#60a5fa", weight:1,
+        opacity:.35, fillColor:"#60a5fa", fillOpacity:.06, interactive:false }).addTo(map) : null;
+  // divIcon at exact pixel size: constant screen size at every zoom, no
+  // circleMarker ballooning mid-flyTo. iconSize == dot size, anchor centred.
+  window._meMarker = L.marker([lat,lng], { pane:"mePane", zIndexOffset:1000,
+    icon: L.divIcon({ className:"me-dot-wrap",
+    html:'<span class="me-dot"></span>', iconSize:[20,20], iconAnchor:[10,10] }),
     interactive:false, keyboard:false }).addTo(map);
 }
 // One verdict for address check, locate, and dropped pin. label = short
