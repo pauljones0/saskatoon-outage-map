@@ -301,10 +301,22 @@ const PAGE = `<!doctype html>
   .legend i { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:.45rem; vertical-align:-1px; }
   .leaflet-popup-content { font:14px/1.5 system-ui,sans-serif; }
   @media (max-width:760px) {
-    main { grid-template-columns:1fr; grid-template-rows:52dvh 1fr; height:calc(100dvh - 150px); }
-    #list { order:2; border-right:none; border-top:1px solid var(--line); }
+    header { padding:.5rem .8rem; gap:.2rem .9rem; }
+    header h1 { font-size:1rem; width:100%; }
+    .stat b { font-size:1.1rem; }
+    #updated { font-size:.75rem; }
+    .toolbar { flex-wrap:nowrap; overflow-x:auto; padding:.45rem .8rem; scrollbar-width:none; }
+    .toolbar::-webkit-scrollbar { display:none; }
+    .toolbar button { flex:0 0 auto; padding:.32rem .8rem; font-size:.9rem; }
+    .toolbar form { flex:0 0 auto; margin-left:.2rem; }
+    .toolbar input { width:150px; }
+    #addr-result { flex:0 0 auto; }
+    main { grid-template-columns:1fr; grid-template-rows:58dvh 1fr; height:calc(100dvh - 128px); }
+    #list { order:2; border-right:none; border-top:2px solid var(--line); }
     #map { order:1; }
-    .toolbar form { margin-left:0; }
+    .legend { font-size:.72rem; padding:.4rem .6rem; line-height:1.55; }
+    .card { padding:.6rem .8rem; }
+    footer { font-size:.72rem; }
   }
 </style>
 </head>
