@@ -360,7 +360,7 @@ const PAGE = `<!doctype html>
   .seg button[aria-pressed="true"] { background:#2563eb; color:#fff; }
   .primary { background:#b45309 !important; border-color:#b45309 !important; color:#fff !important; font-weight:700; }
   .menu-wrap { position:relative; }
-  .menu { position:absolute; left:0; top:calc(100% + 6px); z-index:900; display:flex; flex-direction:column;
+  .menu { position:absolute; max-width:calc(100vw - 24px); left:0; top:calc(100% + 6px); z-index:900; display:flex; flex-direction:column;
           gap:.3rem; background:var(--panel); border:1px solid var(--line); border-radius:14px;
           padding:.5rem; box-shadow:0 12px 40px rgba(0,0,0,.6); min-width:210px; max-width:calc(100vw - 24px); }
   .menu[hidden] { display:none; }
@@ -801,7 +801,7 @@ function toggleMenu(id){
 }
 document.getElementById("report-btn").onclick = () => toggleMenu("report-menu");
 
-document.addEventListener("click", (e) => {
+document.addEventListener("pointerdown", (e) => {
   if (!e.target.closest(".menu-wrap"))
     document.querySelectorAll(".menu").forEach(m => m.hidden = true);
 });
