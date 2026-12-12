@@ -938,7 +938,7 @@ document.getElementById("addr-locate").onclick = () => {
     const { latitude: lat, longitude: lng } = pos.coords;
     checkedPoint = { lat, lng }; document.getElementById("report-btn").hidden = false;
     map.flyTo([lat,lng], 16);
-    L.circleMarker([lat,lng], { radius:8, color:"#60a5fa", fillColor:"#60a5fa", fillOpacity:.9 }).addTo(map);
+    if (window._meMarker) map.removeLayer(window._meMarker); window._meMarker = L.circleMarker([lat,lng], { radius:8, color:"#60a5fa", fillColor:"#60a5fa", fillOpacity:.9 }).addTo(map);
     const inside = (lastCases||[]).filter(c => c.curCust > 0 && c.polygon.length >= 3 && pointInPolygon(lat,lng,c.polygon));
     const spInside = provinceData ? provinceData.outages.filter(o => !/restored/i.test(o.latest) && o.polygons.some(p => pointInPolygon(lat,lng,p))) : [];
     showToast(inside.length ? "⚠️ Power out near you — " + inside[0].curCust.toLocaleString() + " homes"
