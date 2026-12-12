@@ -432,7 +432,7 @@ const PAGE = `<!doctype html>
   @keyframes spin { to { transform:rotate(360deg); } }
   button { min-height:40px; }
   .card { cursor:pointer; }
-  #toast { position:fixed; left:50%; bottom:calc(30dvh + 16px); transform:translateX(-50%) translateY(20px);
+  #toast { position:fixed; left:50%; bottom:calc(30dvh + 76px); transform:translateX(-50%) translateY(20px);
     background:rgba(22,28,38,.92); backdrop-filter:blur(14px); color:var(--text); z-index:1200;
     border:1px solid rgba(255,255,255,.14); border-radius:999px; padding:.6rem 1.2rem; font-weight:600;
     opacity:0; pointer-events:none; transition:all .3s ease; white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
@@ -509,7 +509,7 @@ const PAGE = `<!doctype html>
 </head>
 <body>
 <header>
-  <h1 id="logo-title" title="Refresh" style="cursor:pointer"><svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="10" fill="#14532d"/><path d="M6 34 Q24 20 42 34" stroke="#fbbf24" stroke-width="3" fill="none"/><path d="M10 34v-8M18 34V22M26 34V20M34 34v-9M40 34v-6" stroke="#e6edf3" stroke-width="2"/><path d="M24 6 l3 7 h-6 z" fill="#fde68a"/><path d="M24 13v7" stroke="#fde68a" stroke-width="2"/></svg> Saskatchewan Outages</h1>
+  <h1 id="logo-title" title="Refresh" style="cursor:pointer;white-space:nowrap;font-size:clamp(1rem,5vw,1.35rem)"><svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="10" fill="#14532d"/><path d="M6 34 Q24 20 42 34" stroke="#fbbf24" stroke-width="3" fill="none"/><path d="M10 34v-8M18 34V22M26 34V20M34 34v-9M40 34v-6" stroke="#e6edf3" stroke-width="2"/><path d="M24 6 l3 7 h-6 z" fill="#fde68a"/><path d="M24 13v7" stroke="#fde68a" stroke-width="2"/></svg> Saskatchewan Outages</h1>
   <div class="stats">
     <div class="stat"><b id="s-outages">–</b> <span>cases</span></div>
     <div class="stat hot"><b id="s-still">–</b> <span>still out</span></div>
@@ -648,7 +648,7 @@ async function loadProvince(fly){
   }
   provinceLayer.addTo(map);
   if (fly && bounds.length) map.flyToBounds(bounds, { padding:[20,20] });
-  showToast(active + " SaskPower areas out across Saskatchewan");
+  if (fly) showToast(active + " SaskPower areas out across Saskatchewan");
 }
 async function load(){ try { return await loadInner(); } catch(e){ showToast('⚠️ Could not refresh — showing last data'); } }
 async function loadInner(){
