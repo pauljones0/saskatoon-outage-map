@@ -205,7 +205,7 @@ async function listReports(env) {
     const v = await env.REPORTS.get(k.name);
     if (v) reports.push(JSON.parse(v));
   }
-  return json({ reports: reports.sort((a, b) => b.ts - a.ts) });
+  return new Response(JSON.stringify({ reports: reports.sort((a, b) => b.ts - a.ts) }), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=30, s-maxage=30" } });
 }
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json" } });
