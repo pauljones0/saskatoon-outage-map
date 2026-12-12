@@ -306,7 +306,11 @@ export default {
   },
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname === "/outages/report" && request.method === "POST") return submitReport(request, env);
+    if (url.pathname === "/outages/report" && request.method === "POST") {
+      const sfs = request.headers.get("Sec-Fetch-Site");
+      if (sfs && sfs !== "same-origin") return new Response("forbidden", { status: 403 });
+      return submitReport(request, env);
+    }
     if (url.pathname === "/outages/reports") return listReports(env);
     if (url.pathname === "/outages/feedback" && request.method === "POST") return submitFeedback(request, env);
     if (url.pathname === "/outages/history") return history(env, url.searchParams.get("serial") || "");
@@ -329,7 +333,7 @@ export default {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "public, max-age=120, s-maxage=120",
-          "X-Robots-Tag": "noindex, nofollow",
+          "X-Robots-Tag": "noindex, nofollow", "X-Frame-Options": "DENY", "Permissions-Policy": "geolocation=(self)",
         },
       });
     }
@@ -545,7 +549,7 @@ const PAGE = `<!doctype html>
 <div class="toolbar">
   <form id="addr-form">
     <div class="addr-wrap">
-      <input id="addr" type="search" placeholder="Enter your address…" autocomplete="street-address">
+      <input id="addr" type="search" aria-label="Enter your address" placeholder="Enter your address…" autocomplete="street-address">
       <button type="button" id="addr-locate" title="Use my location" aria-label="Use my location">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
       </button>
