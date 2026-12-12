@@ -17,7 +17,7 @@ id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
 [triggers]
 crons = ["* * * * *"]
 
-# og.jpg social image, served as a static asset (not in the Worker bundle):
+# og.jpg + self-hosted Leaflet, served as static assets (not in the Worker bundle):
 [assets]
 directory = "public"
 binding = "ASSETS"

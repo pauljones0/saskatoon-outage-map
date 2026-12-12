@@ -2,7 +2,7 @@
 // Upstream: POST https://outages.saskatoon.ca/Outages/Home/UpdatePushpin
 //   (no params = current, ?M=s = scheduled, ?M=t = last 24 hours)
 // Returns XML <NewDataSet><OMSCASES>…</OMSCASES></NewDataSet>, no auth.
-// Deploy on any route you like, e.g. example.com/outages*
+// This Worker is routed ONLY on example.com/outages* and is not linked
 // from anywhere on the main site.
 
 const UPSTREAM = "https://outages.saskatoon.ca/Outages/Home/UpdatePushpin";
@@ -100,7 +100,7 @@ async function apiInner(mode, env) {
   try {
     res = await fetch(UPSTREAM + (MODES[mode] ?? ""), {
       method: "POST", signal: AbortSignal.timeout(8000),
-      headers: { "Content-Length": "0", "User-Agent": "saskatoon-outage-map (open-source front end)" },
+      headers: { "Content-Length": "0", "User-Agent": "example.com/outages (personal map)" },
     });
   } catch { res = null; }
   if (!res || !res.ok) {
@@ -197,7 +197,7 @@ async function parcels(mode, serial) {
   let r;
   try { r = await fetch("https://gisext.saskatoon.ca/arcgisod/rest/services/OD/LandSurface/MapServer/1/query", {
     method: "POST", body, signal: AbortSignal.timeout(10000),
-    headers: { "User-Agent": "Mozilla/5.0 (saskatoon-outage-map)" },
+    headers: { "User-Agent": "Mozilla/5.0 (example.com/outages)" },
   }); } catch { r = null; }
   if (!r || !r.ok) return json({ error: "parcel lookup unavailable" }, 502);
   const d = await r.json().catch(() => ({}));
@@ -263,12 +263,18 @@ async function submitReport(request, env) {
   if (grief) { delete _memo.reports; return json({ ok: true }); } // never publish grief-triggering report
   await env.REPORTS.put("report:" + hash,
     JSON.stringify({ lat, lng, kind, ts: now }), { expirationTtl: 21600 });
-  // Single index key so listing is 1 KV read, not list + N gets.
+  // Index so listing is a few KV reads, not list + N gets. Sharded by hash
+  // (8 shards): one shared index key meant two reports landing in the same
+  // second read-modify-wrote over each other and one silently vanished
+  // from the map. Concurrent writers now almost always touch different
+  // shards; listing merges shards + the legacy unsharded index (entries
+  // there age out within 6h) and dedupes by hash.
   try {
-    const idx = (await env.REPORTS.get("reports:index", "json")) || [];
+    const shard = "reports:index:" + (parseInt(hash.slice(0, 2), 16) % 8);
+    const idx = (await env.REPORTS.get(shard, "json")) || [];
     const kept = idx.filter(r => r.hash !== hash && now - r.ts < 21600000);
     kept.push({ hash, lat, lng, kind, ts: now });
-    await env.REPORTS.put("reports:index", JSON.stringify(kept.slice(-500)));
+    await env.REPORTS.put(shard, JSON.stringify(kept.slice(-500)));
   } catch {}
   delete _memo.reports;
   return json({ ok: true });
@@ -346,8 +352,27 @@ async function provinceInner() {
 // keeping one pre-cutoff event so state at the window start stays known.
 async function archiveProvince(env, now) {
   const outages = await fetchProvinceOutages(true);
-  if (!outages.length) return; // upstream hiccup: never archive a mass-restore
   const store = (await env.REPORTS.get("prov:history", "json")) || { regions: {} };
+  // Upstream hiccup must not archive a mass-restore: an empty or collapsed
+  // response is skipped unless it persists across 4 runs (15 min), which
+  // is a genuine all-restored province, not a glitch. Same guard key and
+  // streak logic as the city archiver in scheduled().
+  const present = Object.values(store.regions).filter(e => {
+    const l = e.history[e.history.length - 1]; return l && l.present;
+  }).length;
+  const collapsed = present > 0 && (outages.length === 0 ||
+    (present >= 8 && outages.length < present / 2));
+  if (collapsed) {
+    const guard = (await env.REPORTS.get("cron:guard", "json")) || {};
+    const age = guard.provSince ? now - guard.provSince : null;
+    // Accept aged 15-25 minutes (4th five-minute run); older is stale.
+    if (age === null || age > 1500000) {
+      guard.provSince = now;
+      await env.REPORTS.put("cron:guard", JSON.stringify(guard), { expirationTtl: 3600 });
+      return;
+    }
+    if (age < 900000) return;
+  }
   let changed = false;
   const seen = new Set();
   for (const o of outages) {
@@ -394,9 +419,17 @@ async function provinceHistory(env) {
 async function listReports(env) {
   const hit = _memo.reports; if (hit && Date.now()-hit.ts < 30000) return new Response(hit.body, { headers: hit.headers });
   let reports = null;
-  const idx = await env.REPORTS.get("reports:index", "json");
-  if (Array.isArray(idx)) {
-    reports = idx.filter(r => Date.now() - r.ts < 21600000)
+  const idxKeys = ["reports:index",
+    ...Array.from({ length: 8 }, (_, i) => "reports:index:" + i)];
+  const idxParts = await Promise.all(idxKeys.map(k => env.REPORTS.get(k, "json").catch(() => null)));
+  if (idxParts.some(Array.isArray)) {
+    const byHash = new Map();
+    for (const part of idxParts) if (Array.isArray(part))
+      for (const r of part)
+        if (Date.now() - r.ts < 21600000 &&
+            (!byHash.has(r.hash) || byHash.get(r.hash).ts < r.ts))
+          byHash.set(r.hash, r);
+    reports = [...byHash.values()]
       .map(({ hash, ...r }) => ({ ...r, lat: Math.round(r.lat*1000)/1000, lng: Math.round(r.lng*1000)/1000 }));
   } else {
     // One-time fallback for reports stored before the index existed.
@@ -610,10 +643,6 @@ export default {
     const xml = await res.text();
     if (!xml.includes("<OMSCASES>") && !xml.includes("<NewDataSet")) return;
     const cases = parseCases(xml);
-    // Valid-but-empty/partial upstream response must not mass-restore every
-    // active case (archiveProvince has the same guard). City keeps restored
-    // cases in the feed, so a collapse is an upstream hiccup, not reality.
-    if (!cases.length) return;
     const now = Date.now();
     const recentIdx = new Map();
     // Single active-index key instead of list+get-every-case every minute
@@ -626,16 +655,41 @@ export default {
       try {
         const list = await env.REPORTS.list({ prefix: "case:", limit: 1000 });
         for (const k of list.keys) {
+          if (k.name === "case:active") continue;
           const e = await env.REPORTS.get(k.name, "json");
           if (!e || !e.history.length) continue;
           const lastH = e.history[e.history.length - 1];
           active[e.serial] = { curCust: lastH.curCust, initCust: Math.max(...e.history.map(h => h.initCust || 0)),
-            status: lastH.status, restoredAt: e.restoredAt || null, vanishedAt: e.vanishedAt || null };
+            status: lastH.status, restoredAt: e.restoredAt || null, vanishedAt: e.vanishedAt || null,
+            persistedAt: now, persistedCust: lastH.curCust, persistedGeomSig: null };
         }
       } catch {}
     }
     const activeCount = Object.keys(active).length;
-    if (activeCount >= 8 && cases.length < activeCount / 4) return;
+    // Valid-but-empty/partial upstream response must not mass-restore every
+    // active case (archiveProvince has the same guard). City keeps restored
+    // cases in the feed, so a one-minute collapse is an upstream hiccup,
+    // not reality. But a collapse sustained 5 minutes is real (storm over,
+    // feed legitimately empty): accept it then, or the guard deadlocks the
+    // archiver forever. Guard key is only written on the first collapsed
+    // minute; continuity is judged from its timestamp.
+    const collapsed = activeCount > 0 && (cases.length === 0 ||
+      (activeCount >= 8 && cases.length < activeCount / 2));
+    if (collapsed) {
+      try {
+        const guard = (await env.REPORTS.get("cron:guard", "json")) || {};
+        const age = guard.citySince ? now - guard.citySince : null;
+        // Accept a collapse aged 4-7 minutes (5th minutely run): older
+        // than that is a stale streak from an earlier incident, not this
+        // one, so it restarts instead of instantly accepting.
+        if (age === null || age > 420000) {
+          guard.citySince = now;
+          await env.REPORTS.put("cron:guard", JSON.stringify(guard), { expirationTtl: 3600 });
+          return;
+        }
+        if (age < 240000) return;
+      } catch { return; }
+    }
     let timelineIdx = await env.REPORTS.get("timeline:index", "json");
     let timelineChanged = false;
     if (!Array.isArray(timelineIdx)) { // one-time backfill from case archive
@@ -657,30 +711,79 @@ export default {
     const timelineBySerial = new Map(timelineIdx.map(c => [c.serial, c]));
     let activeChanged = false;
     const seen = new Set();
+    // Per-case KV writes are the storm-fragility: in a big storm dozens of
+    // cases wiggle curCust every minute, and a put per wiggle blows the KV
+    // free-tier write budget (1k/day) and stretches the cron run until
+    // runs overlap. Material changes (new case, status change, hitting or
+    // leaving 0) persist immediately; churn (partial-count wiggles,
+    // geometry jitter) coalesces to at most one write per case per 3
+    // minutes. The active index summary stays current every minute (one
+    // write), and persisted* fields make a skipped/failed write retry on
+    // a later run instead of being lost. Puts run in parallel batches,
+    // not one awaited round-trip per case.
+    const jobs = [];
+    let materialAny = false;
+    const indexMinute = Math.floor(now / 60000) % 3 === 0;
+    const runJobs = async (list) => {
+      for (let i = 0; i < list.length; i += 10)
+        await Promise.allSettled(list.slice(i, i + 10).map(fn => fn()));
+    };
     for (const c of cases) {
       seen.add(c.serial);
       const prev = active[c.serial];
       const gs = geomSig(c);
-      const changed = !prev || prev.curCust !== c.curCust || prev.status !== c.status || prev.geomSig !== gs;
       if (timelineBySerial.delete(c.serial)) timelineChanged = true; // back in feed
-      if (prev && prev.timelineArchived) { prev.timelineArchived = false; activeChanged = true; }
-      if (changed) {
-        const key = "case:" + c.serial;
-        const entry = (await env.REPORTS.get(key, "json")) ||
-          { serial: c.serial, desc: c.desc, firstSeen: now, history: [] };
-        if (!prev || prev.curCust !== c.curCust || prev.status !== c.status)
-          entry.history.push({ ts: now, curCust: c.curCust, initCust: c.initCust, status: c.status, cause: c.cause, outTime: c.outTime, restoreTime: c.restoreTime });
-        entry.lastSeen = now; entry.desc = c.desc; entry.changedAt = now;
-        entry.polygons = c.polygons; entry.types = c.types; entry.lat = c.lat; entry.lng = c.lng;
-        if (c.curCust === 0 && !entry.restoredAt) entry.restoredAt = now;
-        if (c.curCust > 0) entry.restoredAt = null;
-        entry.vanishedAt = null;
-        await env.REPORTS.put(key, JSON.stringify(entry), { expirationTtl: 86400 * 90 });
-        active[c.serial] = { curCust: c.curCust, initCust: Math.max(c.initCust, prev?.initCust || 0),
-          status: c.status, restoredAt: entry.restoredAt, vanishedAt: null, geomSig: gs,
-          timelineArchived: prev?.timelineArchived || false };
+      const material = !prev || !prev.persistedAt || prev.status !== c.status ||
+        (c.curCust === 0) !== (prev.curCust === 0);
+      const churnDue = now - (prev?.persistedAt || 0) >= 180000;
+      const drifted = !prev || prev.persistedCust !== c.curCust ||
+        prev.persistedGeomSig !== gs || prev.status !== c.status;
+      const summaryChanged = !prev || prev.curCust !== c.curCust ||
+        prev.status !== c.status || prev.geomSig !== gs || prev.timelineArchived;
+      const a = prev || (active[c.serial] = {});
+      a.curCust = c.curCust;
+      a.initCust = Math.max(c.initCust, a.initCust || 0);
+      a.status = c.status; a.geomSig = gs; a.vanishedAt = null;
+      a.timelineArchived = false;
+      if (c.curCust === 0 && !a.restoredAt) a.restoredAt = now;
+      if (c.curCust > 0) a.restoredAt = null;
+      if (summaryChanged || material) activeChanged = true;
+      if (material) materialAny = true;
+      if (material || (indexMinute && churnDue && drifted)) { // churn only on index minutes, so persisted* lands with it
         activeChanged = true;
+        jobs.push({ material, fn: async () => {
+          try {
+            const key = "case:" + c.serial;
+            const entry = (await env.REPORTS.get(key, "json")) ||
+              { serial: c.serial, desc: c.desc, firstSeen: now, history: [] };
+            const lastH = entry.history[entry.history.length - 1];
+            // Dedupe: an overlapping cron run or a retried write must not
+            // append the same state twice.
+            if (!lastH || lastH.curCust !== c.curCust || lastH.status !== c.status)
+              entry.history.push({ ts: now, curCust: c.curCust, initCust: c.initCust, status: c.status, cause: c.cause, outTime: c.outTime, restoreTime: c.restoreTime });
+            // Bound history growth on a case that churns for days: thin
+            // the middle, keep both endpoints (stats reads them).
+            while (entry.history.length > 400)
+              entry.history = entry.history.filter((h, i, arr) =>
+                i === 0 || i === arr.length - 1 || i % 2 === 0);
+            entry.lastSeen = now; entry.desc = c.desc; entry.changedAt = now;
+            entry.polygons = c.polygons; entry.types = c.types; entry.lat = c.lat; entry.lng = c.lng;
+            if (c.curCust === 0 && !entry.restoredAt) entry.restoredAt = a.restoredAt || now;
+            if (c.curCust > 0) entry.restoredAt = null;
+            entry.vanishedAt = null;
+            await env.REPORTS.put(key, JSON.stringify(entry), { expirationTtl: 86400 * 90 });
+            a.persistedAt = now; a.persistedCust = c.curCust; a.persistedGeomSig = gs;
+          } catch {} // persisted* stay stale: retried next run
+        } });
       }
+    }
+    // Storm cap: at most 30 per-case writes per minute, material first.
+    // Deferred cases keep stale persisted* in the stored index, so the
+    // next run retries them; nothing is lost, writes just spread out
+    // instead of one storm minute eating the KV daily write budget.
+    jobs.sort((a, b) => (b.material ? 1 : 0) - (a.material ? 1 : 0));
+    await runJobs(jobs.slice(0, 30).map(j => j.fn));
+    for (const c of cases) {
       if (c.curCust === 0) {
         const rt = parseOutTime(c.restoreTime) ?? active[c.serial].restoredAt ?? now;
         if (now - rt < 6 * 3600000)
@@ -690,57 +793,67 @@ export default {
     // Cases that vanish from the feed without a 0 snapshot: vanish time is
     // approximate restoration (flagged in stats). Restored/vanished cases
     // stay in the recent-index until their 6h window ends, then prune.
-    for (const [serial, a] of Object.entries(active)) {
-      if (seen.has(serial)) continue;
-      if (!a.timelineArchived) {
-        // First minute absent from the feed (restored-then-dropped, or
-        // vanished while still out): snapshot into the timeline index so
-        // the scrubber keeps it after case:active prunes it at 6h.
-        const e = await env.REPORTS.get("case:" + serial, "json");
-        if (e && e.history.length) {
-          if (a.curCust > 0 && !e.vanishedAt) {
-            const lastH = e.history[e.history.length - 1];
-            e.vanishedAt = now;
-            if (!e.restoredAt) e.restoredAt = now;
-            e.history.push({ ts: now, curCust: 0, initCust: lastH.initCust, status: "vanished", cause: lastH.cause, outTime: lastH.outTime, restoreTime: "" });
-            await env.REPORTS.put("case:" + serial, JSON.stringify(e), { expirationTtl: 86400 * 90 });
-            a.restoredAt = e.restoredAt; a.vanishedAt = now; a.curCust = 0;
+    const unseen = Object.entries(active).filter(([serial]) => !seen.has(serial));
+    const vanishJobs = [];
+    if (unseen.some(([, a]) => a.curCust > 0 && !a.vanishedAt)) materialAny = true;
+    for (const [serial, a] of unseen) {
+      if (a.timelineArchived && !(a.curCust > 0 && !a.vanishedAt)) continue;
+      vanishJobs.push(async () => {
+        try {
+          const e = await env.REPORTS.get("case:" + serial, "json");
+          if (e && e.history.length) {
+            if (a.curCust > 0 && !e.vanishedAt) {
+              const lastH = e.history[e.history.length - 1];
+              e.vanishedAt = now;
+              if (!e.restoredAt) e.restoredAt = now;
+              if (lastH.status !== "vanished")
+                e.history.push({ ts: now, curCust: 0, initCust: lastH.initCust, status: "vanished", cause: lastH.cause, outTime: lastH.outTime, restoreTime: "" });
+              await env.REPORTS.put("case:" + serial, JSON.stringify(e), { expirationTtl: 86400 * 90 });
+            }
+            // First minute absent: snapshot into the timeline index so the
+            // scrubber keeps it after case:active prunes it at 6h.
+            if (!a.timelineArchived) {
+              const ac = archivedCase(e);
+              if (ac) { timelineBySerial.set(serial, ac); timelineChanged = true; }
+            }
+            a.restoredAt = e.restoredAt || a.restoredAt || now;
+          } else if (a.curCust > 0) {
+            a.restoredAt = a.restoredAt || now;
           }
-          const ac = archivedCase(e);
-          if (ac) { timelineBySerial.set(serial, ac); timelineChanged = true; }
-        }
-        a.timelineArchived = true; activeChanged = true;
-      }
-      if (a.curCust > 0 && !a.vanishedAt) {
-        const key = "case:" + serial;
-        const e = await env.REPORTS.get(key, "json");
-        if (e && e.history.length) {
-          const lastH = e.history[e.history.length - 1];
-          e.vanishedAt = now;
-          if (!e.restoredAt) e.restoredAt = now;
-          e.history.push({ ts: now, curCust: 0, initCust: lastH.initCust, status: "vanished", cause: lastH.cause, outTime: lastH.outTime, restoreTime: "" });
-          await env.REPORTS.put(key, JSON.stringify(e), { expirationTtl: 86400 * 90 });
-          a.restoredAt = e.restoredAt;
-        } else { a.restoredAt = now; }
-        a.vanishedAt = now; a.curCust = 0; activeChanged = true;
-      }
+        } catch { return; } // leave flags set: retried next run
+        if (a.curCust > 0) { a.vanishedAt = a.vanishedAt || now; a.curCust = 0; }
+        a.timelineArchived = true;
+        activeChanged = true;
+      });
+    }
+    await runJobs(vanishJobs);
+    for (const [serial, a] of unseen) {
       const rt = a.restoredAt ?? a.vanishedAt;
       if (rt && now - rt < 6 * 3600000)
         recentIdx.set(serial, { serial, initCust: a.initCust || 0, restoredAt: rt });
       else if (a.curCust === 0) { delete active[serial]; activeChanged = true; }
     }
-    if (activeChanged)
-      await env.REPORTS.put("case:active", JSON.stringify(active), { expirationTtl: 86400 * 90 });
+    // Index writes: each at most once per run, only on change, in
+    // parallel. A failed one is rebuilt next run (writes are idempotent).
+    const indexWrites = [];
+    // Index coalescing: summary-only churn writes indexes at most every
+    // 3rd minute (1440 cron runs/day vs 1k KV writes/day free tier);
+    // material changes (new/restored/vanished) write immediately. A
+    // skipped summary write is recomputed next run from the stored
+    // index, so it lands at the next due minute, not lost.
+    const indexDue = materialAny || indexMinute;
+    if (activeChanged && indexDue)
+      indexWrites.push(env.REPORTS.put("case:active", JSON.stringify(active), { expirationTtl: 86400 * 90 }));
     {
       const cutoff = now - 7 * 86400000;
       const kept = [...timelineBySerial.values()]
         .filter(c => (c.restoredAt || c.vanishedAt || 0) >= cutoff)
         .sort((a,b) => (b.restoredAt||0) - (a.restoredAt||0)).slice(0, 100);
       if (kept.length !== timelineBySerial.size) timelineChanged = true;
-      if (timelineChanged)
-        await env.REPORTS.put("timeline:index", JSON.stringify(kept), { expirationTtl: 86400 * 8 });
+      if (timelineChanged && indexDue)
+        indexWrites.push(env.REPORTS.put("timeline:index", JSON.stringify(kept), { expirationTtl: 86400 * 8 }));
     }
-    try {
+    if (indexDue) indexWrites.push((async () => {
       const idxArr = [...recentIdx.values()]
         .filter(r => now - r.restoredAt < 6 * 3600000)
         .sort((a, b) => a.serial.localeCompare(b.serial)).slice(-500);
@@ -748,7 +861,8 @@ export default {
       const prevIdx = await env.REPORTS.get("recent:index");
       if (prevIdx !== idxJson)
         await env.REPORTS.put("recent:index", idxJson, { expirationTtl: 86400 });
-    } catch {}
+    })());
+    await Promise.allSettled(indexWrites);
     try {
       const schedMin = new Date(event.scheduledTime || now).getUTCMinutes();
       if (schedMin % 5 === 0) await archiveProvince(env, now);
@@ -770,6 +884,17 @@ export default {
     }
     if (url.pathname === "/outages/history") return withEtag(request, await history(env, url.searchParams.get("serial") || "", url.searchParams.get("serials"), url.searchParams.get("dropped") === "1"));
     if (url.pathname === "/outages/stats") { if (await rateLimited(request, "stats", 30)) return tooMany(); return withEtag(request, await stats(env)); }
+    if (url.pathname === "/outages/leaflet-1.9.4.js" || url.pathname === "/outages/leaflet-1.9.4.css") {
+      // Self-hosted Leaflet from static assets (not the Worker bundle):
+      // versioned filename, so immutable caching is safe.
+      if (env.ASSETS) {
+        const asset = await env.ASSETS.fetch(new URL(url.pathname.slice(8), request.url));
+        if (asset.ok) return new Response(asset.body, { headers: {
+          "Content-Type": url.pathname.endsWith(".css") ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
+          "Cache-Control": "public, max-age=31536000, s-maxage=31536000, immutable" } });
+      }
+      return new Response("Not found", { status: 404 });
+    }
     if (url.pathname === "/outages/og.jpg") {
       // Served from Workers static assets (public/og.jpg), not the bundle.
       if (env.ASSETS) {
@@ -801,9 +926,12 @@ export default {
           ...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(txt)))));
         const style = PAGE.match(/<style>([\s\S]*?)<\/style>/)[1];
         const script = PAGE.match(/<script>\n([\s\S]*?)<\/script>/)[1];
-        _memo.csp = "default-src 'self'; script-src 'self' https://unpkg.com '" + await hash("\n" + script) +
-          "'; style-src 'self' https://unpkg.com '" + await hash(style) +
-          "'; img-src 'self' data: https://server.arcgisonline.com https://unpkg.com; connect-src 'self'; font-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+        // Leaflet is self-hosted from static assets (public/leaflet-1.9.4.*,
+        // SRI-verified against the old unpkg pins before vendoring), so the
+        // CSP needs no third-party script/style/img origin at all.
+        _memo.csp = "default-src 'self'; script-src 'self' '" + await hash("\n" + script) +
+          "'; style-src 'self' '" + await hash(style) +
+          "'; img-src 'self' data: https://server.arcgisonline.com; connect-src 'self'; font-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
         _memo.pageHash = await hash(PAGE);
       }
       const etag = '"' + _memo.pageHash.slice(7, 23) + "-" +
@@ -846,11 +974,10 @@ const PAGE = `<!doctype html>
 <meta name="theme-color" content="#0d1117">
 <meta name="cf-loc" content="__CF_LOC__">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 48 48%27%3E%3Crect width=%2748%27 height=%2748%27 rx=%2710%27 fill=%27%2314532d%27/%3E%3Cpath d=%27M6 34 Q24 20 42 34%27 stroke=%27%23fbbf24%27 stroke-width=%273%27 fill=%27none%27/%3E%3Cpath d=%27M24 6 l3 7 h-6 z%27 fill=%27%23fde68a%27/%3E%3C/svg%3E">
-<link rel="preconnect" href="https://unpkg.com">
 <link rel="preconnect" href="https://server.arcgisonline.com">
 <meta name="robots" content="noindex, nofollow">
 <title>Saskatchewan Outages</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<link rel="stylesheet" href="/outages/leaflet-1.9.4.css">
 <style>
   :root { color-scheme: dark; --bg:#0c0f14; --panel:#12161e; --line:#232b38; --text:#e8ecf2; --dim:#8d99ab; }
   * { box-sizing:border-box; }
@@ -1202,12 +1329,71 @@ const PAGE = `<!doctype html>
   <section id="map" aria-label="Outage map"></section>
 </main>
 
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script src="/outages/leaflet-1.9.4.js"></script>
 <script>
 const CF_LOC = JSON.parse(document.querySelector('meta[name="cf-loc"]').content);
 const _cfInSK = CF_LOC.lat && +CF_LOC.lat > 49 && +CF_LOC.lat < 60 && +CF_LOC.lng > -110 && +CF_LOC.lng < -101;
 const map = L.map("map", { preferCanvas:true, zoomControl:false })
   .setView(_cfInSK ? [+CF_LOC.lat, +CF_LOC.lng] : [52.1332,-106.6700], _cfInSK && CF_LOC.city !== "Saskatoon" ? 10 : 12);
+// Share state in the URL, nothing more: ?mode=scheduled, ?t=<epoch seconds>
+// for a scrubbed timeline moment, ?lat=&lng=&z= after the user moves the
+// camera by hand. Live Current at the fitted view is the clean bare URL.
+// Everything is validated/clamped on load; junk params are dropped by the
+// first sync. replaceState only, so sharing never spams history.
+const SHARE = (() => {
+  const q = new URLSearchParams(location.search);
+  const out = { mode: q.get("mode") === "scheduled" ? "scheduled" : "current",
+    t: null, cam: null };
+  let t = Number(q.get("t"));
+  if (Number.isFinite(t) && t > 0){
+    if (t > 1e12) t = Math.floor(t / 1000); // tolerate epoch ms
+    const nowS = Date.now() / 1000;
+    if (t >= nowS - 8 * 86400 && t <= nowS + 300) out.t = t;
+  }
+  const lat = Number(q.get("lat")), lng = Number(q.get("lng")), z = Number(q.get("z"));
+  if (q.has("lat") && q.has("lng") && q.has("z") &&
+      lat >= 49 && lat <= 60 && lng >= -110 && lng <= -101 &&
+      Number.isInteger(z) && z >= 5 && z <= 16)
+    out.cam = { lat, lng, z };
+  return out;
+})();
+let userCamera = false;      // URL carries lat/lng/z only for a hand-moved camera
+let pendingShareT = SHARE.mode === "current" ? SHARE.t : null;
+if (SHARE.cam){ map.setView([SHARE.cam.lat, SHARE.cam.lng], SHARE.cam.z); userCamera = true; }
+let _syncTimer = 0;
+function syncUrl(){
+  clearTimeout(_syncTimer); _syncTimer = 0;
+  const q = new URLSearchParams();
+  if (mode === "scheduled") q.set("mode", "scheduled");
+  if (chronoActive){
+    const ev = timeline[+document.getElementById("play-range").value];
+    if (ev) q.set("t", String(Math.floor(ev.t / 1000)));
+  }
+  if (userCamera){
+    const c = map.getCenter();
+    q.set("lat", c.lat.toFixed(5)); q.set("lng", c.lng.toFixed(5));
+    q.set("z", String(map.getZoom()));
+  }
+  const qs = q.toString();
+  const next = location.pathname + (qs ? "?" + qs : "");
+  if (next !== location.pathname + location.search)
+    history.replaceState(null, "", next);
+}
+function scheduleSyncUrl(){ // scrubbing/panning fire per frame; settle first
+  if (pendingShareT) return; // never strip ?t= before the timeline applies it
+  clearTimeout(_syncTimer);
+  _syncTimer = setTimeout(syncUrl, 400);
+}
+// A camera move we did not program (drag, wheel, zoom buttons) is the
+// user's framing: it belongs in the share URL. Programmatic fits clear it
+// again (fitCamera/flyCamera/centerPoint), so the URL never claims a
+// centre the map has since left.
+map.on("moveend", () => {
+  if (fittedOnce && Date.now() > programmaticMoveUntil){
+    userCamera = true;
+    scheduleSyncUrl();
+  }
+});
 L.control.zoom({ position:"topright" }).addTo(map);
 L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
   { attribution:"Esri, HERE, Garmin, OpenStreetMap contributors", maxZoom:16 }).addTo(map);
@@ -1255,6 +1441,7 @@ map.on("moveend", () => {
 });
 function fitCamera(bounds, opts = {}){
   markProgrammaticMove();
+  if (userCamera){ userCamera = false; scheduleSyncUrl(); }
   map.invalidateSize({ pan:false }); // first fit can run pre-layout: size ~0 made getBoundsZoom floor out to zoom 9 centred nowhere
   const pad = cameraPadding();
   // Leaflet fitBounds has no zoom floor: province-wide bounds + an expanded
@@ -1275,12 +1462,14 @@ function fitCamera(bounds, opts = {}){
 }
 function flyCamera(bounds, opts = {}){
   markProgrammaticMove();
+  if (userCamera){ userCamera = false; scheduleSyncUrl(); }
   map.flyToBounds(bounds, { ...opts, ...cameraPadding() });
 }
 // Centre a point in the VISIBLE part of the map (above the drawer /
 // playbar, below the seg), not the geometric centre under the sheet.
 function centerPoint(lat, lng, zoom, fly = true){
   markProgrammaticMove();
+  if (userCamera){ userCamera = false; scheduleSyncUrl(); }
   const p = cameraPadding();
   const offset = L.point((p.paddingTopLeft[0] - p.paddingBottomRight[0]) / 2,
                          (p.paddingTopLeft[1] - p.paddingBottomRight[1]) / 2);
@@ -1308,7 +1497,8 @@ const LEGEND_HTML = '<i class="sw-out"></i>Still out<br><i class="sw-back"></i>R
   '<i class="sw-plan"></i>Planned / scheduled<br>' +
   '<i class="sw-prov"></i>SaskPower area<br>' +
   '<i class="sw-provplan"></i>SaskPower planned<br><i class="sw-unv"></i>Unverified' +
-  '<div class="legend-note">SaskPower updates every 2–3 hours; areas under 25 customers may not show.</div>';
+  '<div class="legend-note">SaskPower updates every 2–3 hours; areas under 25 customers may not show.</div>' +
+  '<div class="legend-note stats-note" hidden></div>';
 legend.onAdd = () => { const d = L.DomUtil.create("div","legend");
   d.innerHTML = LEGEND_HTML;
   return d; };
@@ -1318,6 +1508,16 @@ legend.addTo(map);
 const legendBtn = document.getElementById("legend-btn");
 const legendPanel = document.getElementById("legend-panel");
 legendPanel.innerHTML = LEGEND_HTML;
+// Minimal stats UI: one cached /stats fetch fills the legend line in both
+// the desktop control and the mobile panel. No drawer space spent on it.
+fetch("/outages/stats").then(r => r.ok ? r.json() : null).then(st => {
+  if (!st || st.medianDurationMin == null || !st.restoredCases) return;
+  const m = st.medianDurationMin;
+  const dur = m >= 60 ? Math.floor(m/60) + "h" + (m%60 ? " " + (m%60) + "m" : "") : m + "m";
+  const txt = "Typical restore: " + dur + " · " + st.restoredCases +
+    (st.restoredCases === 1 ? " restored case" : " restored cases") + " archived";
+  document.querySelectorAll(".stats-note").forEach(el => { el.textContent = txt; el.hidden = false; });
+}).catch(() => {});
 legendBtn.onclick = (e) => {
   e.stopPropagation();
   const open = legendPanel.classList.toggle("open");
@@ -1358,7 +1558,11 @@ function timelineCases(){
   return [...(lastCases||[]), ...archivedCases.filter(c => !feed.has(c.serial))];
 }
 let provHistory = null, provHistoryPromise = null;
-let mode = "current", shapes = new Map(), lastCases = [], fittedOnce = false;
+let mode = SHARE.mode, shapes = new Map(), lastCases = [], fittedOnce = !!SHARE.cam;
+if (SHARE.cam) (window._fittedModes = {})[mode] = true; // shared camera wins over the initial fit
+document.body.classList.toggle("scheduled", mode === "scheduled");
+document.querySelectorAll("[data-mode]").forEach(x =>
+  x.setAttribute("aria-pressed", String(x.dataset.mode === mode)));
 let cityLoadedMode = null, provinceLoadedMode = null, provinceShown = [], cityTotals = null;
 let loadSeq = 0, provinceSeq = 0, fitShapeBounds = [];
 
@@ -1915,6 +2119,7 @@ map.on("zoomend", () => provinceLayer.eachLayer(l => l.setStyle &&
 document.getElementById("reset-toast").onclick = () => { clearAddressForNavigation(); fitToOutages(); };
 
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
+  pendingShareT = null;
   mode = b.dataset.mode; fittedOnce = !!(window._fittedModes && window._fittedModes[mode]);
   document.body.classList.toggle("scheduled", mode === "scheduled");
   sheet.classList.remove("collapsed","expanded");
@@ -1926,6 +2131,7 @@ document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   if (map.hasLayer(layer)) map.removeLayer(layer);
   document.querySelectorAll("[data-mode]").forEach(x=>x.setAttribute("aria-pressed", x===b));
   load(); loadProvince().catch(()=>{});
+  syncUrl();
   if (checkedPoint) showVerdict(checkedPoint.lat, checkedPoint.lng, checkedLabel || null);
 });
 let addrBusy = false;
@@ -2377,6 +2583,23 @@ function buildTimeline(){
   renderPlayTicks();
   updatePlayLabel();
   positionPlaybar();
+  // Shared ?t= link: land on the last change at or before that moment,
+  // once the timeline is real. No timeline (nothing to scrub) drops it.
+  if (pendingShareT){
+    if (timeline.length >= 2){
+      const target = pendingShareT * 1000;
+      pendingShareT = null;
+      let idx = 0;
+      timeline.forEach((ev, i) => { if (ev.t <= target) idx = i; });
+      range.value = idx;
+      enterChrono();
+      updatePlayLabel();
+      syncUrl();
+    } else if (cityLoadedMode === "current"){
+      pendingShareT = null;
+      scheduleSyncUrl();
+    }
+  }
 }
 // Event ticks on the play track: one per timeline stop, coloured by kind,
 // so scrubbing shows where changes cluster before you drag.
@@ -2560,6 +2783,7 @@ function enterChrono(){
 function exitChrono(reload = true){
   const was = chronoActive;
   chronoActive = false;
+  if (was) scheduleSyncUrl(); // back to live: ?t= leaves the URL
   if (was) updateHeaderCounts();
   lastChronoSerial = null;
   if (was && reload) load(); // drawer back to still-out only
@@ -2643,13 +2867,14 @@ function updatePlayLabel(){
   lv.classList.toggle("scrubbed", chronoActive);
   lv.textContent = chronoActive ? "↺ Live" : "● Live";
   lv.setAttribute("aria-label", chronoActive ? "Back to live" : "Live");
-  if (chronoActive) renderChrono();
+  if (chronoActive){ renderChrono(); scheduleSyncUrl(); }
 }
 // Scrubbing enters the chronological view; the camera never moves.
 // Coalesce to one render per frame: rebuilding every polygon at input-event
 // rate is what made scrubbing feel (and look) rough.
 let scrubRaf = 0;
 const onScrub = () => {
+  pendingShareT = null; // the user's hand beats the shared moment
   enterChrono();
   if (scrubRaf) return;
   scrubRaf = requestAnimationFrame(() => { scrubRaf = 0; updatePlayLabel(); });
@@ -2691,21 +2916,24 @@ function stopPlayback(){
     b.innerHTML = PLAY_SVG; b.setAttribute("aria-label", "Play timeline"); }
 }
 function stepTimeline(delta){
+  pendingShareT = null;
   stopPlayback();
   const range = document.getElementById("play-range");
   range.value = Math.max(0, Math.min(+range.max, +range.value + delta));
-  enterChrono(); updatePlayLabel();
+  enterChrono(); updatePlayLabel(); syncUrl();
 }
 document.getElementById("play-prev").onclick = () => stepTimeline(-1);
 document.getElementById("play-next").onclick = () => stepTimeline(1);
 document.getElementById("play-live").onclick = () => {
+  pendingShareT = null;
   stopPlayback();
   const range = document.getElementById("play-range");
   range.value = range.max;
-  exitChrono(); updatePlayLabel();
+  exitChrono(); updatePlayLabel(); syncUrl();
 };
 document.getElementById("play-btn").onclick = (e) => {
-  if (playTimer){ stopPlayback(); return; }
+  pendingShareT = null;
+  if (playTimer){ stopPlayback(); syncUrl(); return; }
   const range = document.getElementById("play-range");
   if (+range.value >= +range.max) range.value = 0;
   enterChrono(); updatePlayLabel();
@@ -2727,6 +2955,7 @@ setInterval(() => { if (!document.hidden) tickUpdated(); }, 1000);
 load();
 loadReports();
 loadProvince().catch(()=>{});
+scheduleSyncUrl(); // strip junk params; held while a shared ?t= is pending
 // Preload timeline history so the slider range is real from the start —
 // otherwise it loads as a fake 0..20 and first Prev teleports mid-timeline.
 setTimeout(() => { ensureHistory(); ensureProvHistory(); }, 1500);
