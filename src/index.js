@@ -895,22 +895,22 @@ function buildTimeline(){
   range.max = Math.max(0, timeline.length-1); range.value = range.max;
   updatePlayLabel();
 }
-function updatePlayLabel(){
+function updatePlayLabel(moveCam){
   const i = +document.getElementById("play-range").value;
   const ev = timeline[i];
   document.getElementById("play-label").textContent = ev
     ? new Date(ev.t).toLocaleTimeString("en-CA",{hour:"numeric",minute:"2-digit"}) : "";
   document.querySelectorAll(".card").forEach((el,j)=>el.classList.toggle("active", j===i));
-  if (ev){ const sh = shapes.get(ev.c.serial); if (sh && sh.getBounds) map.flyToBounds(sh.getBounds(), {padding:[30,30]}); }
+  if (ev && moveCam){ const sh = shapes.get(ev.c.serial); if (sh && sh.getBounds) map.flyToBounds(sh.getBounds(), {padding:[30,30]}); }
 }
-document.getElementById("play-range").addEventListener("input", updatePlayLabel);
+document.getElementById("play-range").addEventListener("input", () => updatePlayLabel(true));
 document.getElementById("play-btn").onclick = (e) => {
   if (playTimer){ clearInterval(playTimer); playTimer = null; e.currentTarget.textContent = "▶"; return; }
   e.currentTarget.textContent = "⏸";
   const range = document.getElementById("play-range");
   if (+range.value >= +range.max) range.value = 0;
   playTimer = setInterval(() => {
-    range.value = +range.value + 1; updatePlayLabel();
+    range.value = +range.value + 1; updatePlayLabel(true);
     if (+range.value >= +range.max){ clearInterval(playTimer); playTimer = null;
       document.getElementById("play-btn").textContent = "▶"; }
   }, 1400);
