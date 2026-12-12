@@ -340,6 +340,7 @@ async function listReports(env) {
     }
     try { await env.REPORTS.put("reports:index", JSON.stringify(backfill), { expirationTtl: 21600 }); } catch {}
   }
+  reports = reports.map(r => ({ ...r, lat: Math.round(r.lat*1000)/1000, lng: Math.round(r.lng*1000)/1000 }));
   const rbody = JSON.stringify({ reports: reports.sort((a, b) => b.ts - a.ts) });
   const rheaders = { "Content-Type": "application/json", "Cache-Control": "public, max-age=15, s-maxage=30, stale-while-revalidate=60" };
   _memo.reports = { ts: Date.now(), body: rbody, headers: rheaders };
