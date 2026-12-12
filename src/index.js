@@ -259,6 +259,16 @@ const PAGE = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Is your power out in Saskatoon? Check your address, see how many neighbours are still out, and report power on or off.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Saskatoon Outages — is your power out?">
+<meta property="og:description" content="Check your address, see who is still out, and report power on or off. A clearer map of the City of Saskatoon's outage data.">
+<meta property="og:image" content="https://raw.githubusercontent.com/pauljones0/saskatoon-outage-map/main/docs/map.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Saskatoon Outages — is your power out?">
+<meta name="twitter:description" content="Check your address, see who is still out, and report power on or off.">
+<meta name="twitter:image" content="https://raw.githubusercontent.com/pauljones0/saskatoon-outage-map/main/docs/map.png">
+<meta name="theme-color" content="#0d1117">
 <meta name="robots" content="noindex, nofollow">
 <title>Saskatoon Outages</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
@@ -307,6 +317,11 @@ const PAGE = `<!doctype html>
            padding:1.2rem; width:min(480px, calc(100vw - 32px)); box-shadow:0 24px 80px rgba(0,0,0,.7); }
   dialog::backdrop { background:rgba(0,0,0,.6); backdrop-filter:blur(3px); }
   dialog h2 { margin:0 0 .8rem; font-size:1.1rem; }
+  #reset-toast { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(30dvh + 18px); z-index:1100;
+    background:rgba(22,28,38,.88); backdrop-filter:blur(14px); color:var(--text);
+    border:1px solid rgba(255,255,255,.14); border-radius:999px; padding:.55rem 1.1rem;
+    box-shadow:0 10px 34px rgba(0,0,0,.55); font-weight:600; }
+  @media (min-width:761px){ #reset-toast { bottom:28px; } }
   dialog textarea { width:100%; box-sizing:border-box; background:#0d1117; color:var(--text);
            border:1px solid #2e3949; border-radius:12px; padding:.7rem; font:inherit; resize:vertical; }
   .dialog-actions { display:flex; justify-content:flex-end; gap:.5rem; margin-top:.9rem; }
@@ -371,8 +386,9 @@ const PAGE = `<!doctype html>
   <form id="addr-form">
     <input id="addr" type="search" placeholder="Enter your address…" autocomplete="street-address">
     <button type="submit">Check</button>
+    <button type="button" id="addr-locate" title="Use my location" aria-label="Use my location">◎</button>
   </form>
-  <div class="seg" role="group" aria-label="View">
+  <div class="seg" role="group" aria-label="Which outages to show">
     <button data-mode="current" aria-pressed="true">Current</button>
     <button data-mode="scheduled" aria-pressed="false">Scheduled</button>
     <button data-mode="last24" aria-pressed="false">24h</button>
@@ -409,14 +425,16 @@ const PAGE = `<!doctype html>
   </form>
 </dialog>
 </div>
+<button id="reset-toast" type="button" hidden>⌖ Back to outages</button>
 <main>
   <section id="list" aria-label="Outage list"></section>
   <section id="map" aria-label="Outage map"></section>
 </main>
-<footer>Data: City of Saskatoon outage feed (<a href="https://outages.saskatoon.ca/outages/Home/OutageMap">official map</a>), refreshed every minute. Polygons are the City's feeder areas, not street-level boundaries. Unofficial front end.</footer>
+<footer>Data: City of Saskatoon outage feed (<a href="https://outages.saskatoon.ca/outages/Home/OutageMap">official map</a>), refreshed every minute. Shaded areas are the City's rough outage zones, not exact street boundaries. Unofficial site.</footer>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
-const map = L.map("map", { preferCanvas:true }).setView([52.1332,-106.6700], 12);
+const map = L.map("map", { preferCanvas:true, zoomControl:false }).setView([52.1332,-106.6700], 12);
+L.control.zoom({ position:"topright" }).addTo(map);
 L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
   { attribution:"Esri, HERE, Garmin, OpenStreetMap contributors", maxZoom:16 }).addTo(map);
 L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
@@ -484,7 +502,7 @@ async function load(){
     (isOut(b)-isOut(a)) || b.curCust-a.curCust || b.initCust-a.initCust);
   layer.clearLayers(); shapes.clear();
   const list = document.getElementById("list");
-  list.innerHTML = cases.length ? "" : '<div class="empty">No outages in this view. 🎉</div>';
+  list.innerHTML = cases.length ? "" : '<div class="empty">No outages right now. 🎉</div>';
   let lastGroup = null;
 
   for (const c of cases){
@@ -527,7 +545,7 @@ async function load(){
       if (s){ if (s.getBounds) map.fitBounds(s.getBounds().pad(0.25), { maxZoom: 16 }); else map.setView(s.getLatLng(),15); s.openPopup(); }
     };
     const btn = document.createElement("button");
-    btn.textContent = "Streets in polygon";
+    btn.textContent = "Streets in this area";
     btn.style.cssText = "margin-top:.45rem;font:inherit;font-size:.82rem;border-radius:999px;border:1px solid #2e3949;background:#1a212d;color:var(--text);padding:.25rem .8rem;cursor:pointer";
     const detail = document.createElement("div");
     detail.className = "meta"; detail.style.marginTop = ".45rem";
@@ -537,8 +555,8 @@ async function load(){
       try {
         const r = await fetch("/outages/parcels?mode=" + mode + "&serial=" + encodeURIComponent(c.serial));
         const d = await r.json();
-        detail.innerHTML = "<b>" + d.parcelsInPolygon.toLocaleString() + " parcels</b> in polygon vs <b>" +
-          d.customersStillOut.toLocaleString() + " customers out</b> — polygon is a feeder hull, only a subset is actually dark.<br>" +
+        detail.innerHTML = "<b>" + d.parcelsInPolygon.toLocaleString() + " addresses</b> in this area vs <b>" +
+          d.customersStillOut.toLocaleString() + " customers out</b> — the shaded area is bigger than the part that is actually dark.<br>" +
           d.streets.map(s => esc(s.street) + (Number.isFinite(s.min) ? " " + s.min + "–" + s.max : "") +
             " (" + s.parcels + ")").join("<br>");
       } catch { detail.textContent = "Parcel query failed."; }
@@ -560,11 +578,21 @@ function fitToOutages(){
   for (const s of shapes.values()) if (s.getBounds) bounds.push(s.getBounds());
   if (!bounds.length) return;
   const b = bounds.reduce((a,x)=>a.extend(x));
+  fitBoundsCache = b;
   const mobile = window.innerWidth <= 760;
   map.fitBounds(b, { maxZoom: 15,
     paddingTopLeft: [24, 24],
     paddingBottomRight: mobile ? [24, Math.round(window.innerHeight * 0.30)] : [24, 24] });
 }
+let fitBoundsCache = null;
+function updateResetToast(){
+  const toast = document.getElementById("reset-toast");
+  if (!fitBoundsCache){ toast.hidden = true; return; }
+  const view = map.getBounds();
+  toast.hidden = view.intersects(fitBoundsCache) && view.contains(fitBoundsCache.getCenter());
+}
+map.on("moveend zoomend", updateResetToast);
+document.getElementById("reset-toast").onclick = () => fitToOutages();
 document.getElementById("fit").onclick = fitToOutages;
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   mode = b.dataset.mode; fittedOnce = false;
@@ -592,7 +620,7 @@ document.getElementById("addr-form").onsubmit = async (e) => {
     out.innerHTML = inside.length
       ? "<b>" + esc(q) + "</b> is inside " +
         inside.map(c => "case #" + esc(c.serial) + " (" + c.curCust.toLocaleString() + " still out, " + esc(c.desc) + ")").join("; ") + "."
-      : "<b>" + esc(q) + "</b> is not inside any outage area in this view.";
+      : "<b>" + esc(q) + "</b> is not inside any outage area shown.";
   } catch { out.textContent = "Address lookup failed."; }
 };
 let reportLayer = L.layerGroup().addTo(map);
@@ -743,6 +771,21 @@ document.getElementById("signals").onclick = (e) => {
   const out = document.getElementById("addr-result");
   out.hidden = false;
   out.textContent = n + " traffic-light points inside still-out areas (OpenStreetMap). Polygons overstate the dark area, so some may still have power.";
+};
+document.getElementById("addr-locate").onclick = () => {
+  navigator.geolocation.getCurrentPosition((pos) => {
+    checkedPoint = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+    document.getElementById("report-note").textContent = "Reporting for: your location";
+    map.flyTo([checkedPoint.lat, checkedPoint.lng], 16);
+    const inside = lastCases.filter(c => c.polygon.length>=3 && pointInPolygon(checkedPoint.lat, checkedPoint.lng, c.polygon));
+    const out = document.getElementById("addr-result");
+    out.hidden = false;
+    out.textContent = inside.length
+      ? "Your location is inside " + inside.length + " outage area(s): " + inside.map(c=>"#"+c.serial+" ("+c.curCust+" still out)").join(", ")
+      : "Your location is not inside any current outage area.";
+  }, () => { const out = document.getElementById("addr-result"); out.hidden = false;
+             out.textContent = "Location unavailable — enter your address instead."; },
+  { enableHighAccuracy:true, timeout:10000 });
 };
 document.getElementById("locate").onclick = () => {
   document.querySelectorAll(".menu").forEach(m => m.hidden = true);
