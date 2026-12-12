@@ -231,7 +231,7 @@ async function listReports(env) {
   return new Response(rbody, { headers: rheaders });
 }
 async function geocode(url) {
-  const ua = { "User-Agent": "SaskatchewanOutages/1.0" };
+  const ua = { "User-Agent": "SaskatchewanOutages/1.0 (https://example.com/outages)" };
   const q = (url.searchParams.get("q") || "").trim().slice(0, 200);
   let upstream;
   if (q) {
@@ -410,7 +410,7 @@ const PAGE = `<!doctype html>
 <meta property="og:type" content="website">
 <meta property="og:title" content="Saskatchewan Outages — is your power out?">
 <meta property="og:description" content="Check your address, see who is still out, and report power on or off. A clearer map of the City of Saskatoon's outage data.">
-<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://example.com/outages/og.jpg">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://pauljones0.uk/outages/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Saskatchewan Outages — is your power out?">
 <meta name="twitter:description" content="Check your address, see who is still out, and report power on or off.">
@@ -1034,6 +1034,7 @@ async function loadInner(){
   tryFit();
   
   buildTimeline();
+  if (checkedPoint && !chronoActive) showVerdict(checkedPoint.lat, checkedPoint.lng, checkedLabel || null);
 }
 function updateHeaderCounts(){
   if (!cityTotals) return;
@@ -1161,7 +1162,7 @@ async function checkAddress(q, hit){
     markPoint(lat, lng);
     await showVerdict(lat, lng, q);
     centerPoint(lat, lng, 15);
-  } catch { setVerdict("warn", "Address lookup failed — try again"); }
+  } catch { clearChecked(false); setVerdict("warn", "Address lookup failed — try again"); }
   finally { addrBusy = false; btn.disabled = false; btn.textContent = "Check"; }
 }
 document.getElementById("addr-form").onsubmit = (e) => {
@@ -1689,6 +1690,7 @@ document.getElementById("addr-locate").onclick = () => {
     centerPoint(lat, lng, 15);
   }, () => {
     btn.classList.remove("busy");
+    clearChecked(false);
     setVerdict("warn", "Location blocked — type your address");
     addrInput.focus();
   }, { enableHighAccuracy:true, timeout:10000 });
@@ -1696,6 +1698,7 @@ document.getElementById("addr-locate").onclick = () => {
 map.on("contextmenu", async (e) => {
   const { lat, lng } = e.latlng;
   checkedPoint = { lat, lng }; checkedQuery = ""; checkedLabel = "";
+  addrInput.value = ""; addrClear.hidden = true; hideSuggest();
   syncReportVisibility();
   document.getElementById("report-note").textContent = "Reporting for: dropped pin";
   markPoint(lat, lng);
