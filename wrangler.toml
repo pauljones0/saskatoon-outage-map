@@ -16,3 +16,8 @@ id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
 # Minute-by-minute history archiving (optional):
 [triggers]
 crons = ["* * * * *"]
+
+# og.jpg social image, served as a static asset (not in the Worker bundle):
+[assets]
+directory = "public"
+binding = "ASSETS"
