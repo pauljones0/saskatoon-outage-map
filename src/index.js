@@ -876,7 +876,7 @@ handle.addEventListener("pointerup", () => {
   sheet.classList.remove("collapsed","expanded");
   if (!drag.moved) {
     if (was.includes("collapsed")) sheet.classList.add("expanded");
-    else if (was.includes("expanded")) {}
+    else if (was.includes("expanded")) sheet.classList.add("collapsed");
     else sheet.classList.add("collapsed");
   } else if (h < 70) sheet.classList.add("collapsed");
   else if (h > window.innerHeight*0.45) sheet.classList.add("expanded");
