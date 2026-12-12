@@ -427,11 +427,19 @@ const PAGE = `<!doctype html>
   * { box-sizing:border-box; }
   html,body { height:100dvh; overflow:hidden; overscroll-behavior:none; }
   .head-right { grid-row:1; grid-column:3; }
-  #pull-ind { position:fixed; left:50%; top:8px; transform:translateX(-50%) translateY(-48px); z-index:1300;
+  #pull-ind { position:fixed; left:50%; top:8px; transform:translateX(-50%) translateY(-160%); z-index:1300;
     background:rgba(22,28,38,.92); border:1px solid rgba(255,255,255,.16); border-radius:999px;
-    padding:.45rem 1rem; font-weight:600; transition:transform .18s ease; pointer-events:none; }
+    padding:.45rem 1rem; font-weight:600; transition:transform .18s ease; pointer-events:none; white-space:nowrap; }
   #pull-ind.show { transform:translateX(-50%) translateY(0); }
   @media (max-width:380px){
+    header { padding:.45rem .6rem; gap:.15rem .55rem; }
+    #logo-title { font-size:.92rem; }
+    #updated { display:none; }
+    .stats { gap:.55rem !important; }
+    .stat b { font-size:1rem; }
+    .stat span { font-size:.6rem; letter-spacing:.03em; }
+    .toolbar { padding:.45rem .6rem; }
+    .toolbar input { padding-right:6.9rem !important; }
     .seg { max-width:calc(100vw - 76px); overflow-x:auto; scrollbar-width:none; }
     .seg::-webkit-scrollbar { display:none; }
     .seg button { padding:.3rem .55rem; white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
@@ -558,7 +566,7 @@ const PAGE = `<!doctype html>
   #play-live[hidden] { display:none; }
   #play-range { flex:1; min-width:36px; accent-color:#f87171; }
   #play-label { font-size:.78rem; color:var(--dim); white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
-  @media (min-width:761px){ #playbar { left:372px; bottom:18px; } }
+  @media (min-width:761px){ #playbar { left:372px; bottom:18px; } .seg { left:372px; } }
   .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:.5rem; }
   .c-f87171 { background:#f87171; } .c-4ade80 { background:#4ade80; } .c-60a5fa { background:#60a5fa; } .c-fbbf24 { background:#fbbf24; } .c-c084fc { background:#c084fc; }
   .c-fbbf24 { background:#fbbf24; } .c-c084fc { background:#c084fc; }
@@ -935,7 +943,7 @@ function plannedSummary(o){
   const start = m[1].replace(" at ", " "), endFull = m[2].replace(" at ", " ");
   const endDay = endFull.replace(/\\s+\\d{1,2}:\\d{2}\\s*[AP]M$/i, "");
   const end = start.startsWith(endDay) ? endFull.slice(endDay.length).trim() : endFull;
-  return { homes: (+m[3].replace(/,/g,"")).toLocaleString(),
+  return { startTs: Date.parse(start + " " + new Date().getFullYear()), homes: (+m[3].replace(/,/g,"")).toLocaleString(),
     meta: "Starts <b>" + esc(start) + "</b> · ends <b>" + esc(end) + "</b>" +
       (m[4] ? " · " + esc(m[4].trim()) : "") };
 }
@@ -1044,7 +1052,7 @@ async function loadInner(){
     }
 
     const card = document.createElement("article");
-    card.className = "card"; card.dataset.serial = c.serial; card.style.borderLeftColor = color; if (!out && c.status !== "scheduled" && c.status !== "planned") card.style.opacity = "0.55";
+    card.className = "card"; card.dataset.serial = c.serial; card.dataset.start = parseCityTime(c.outTime).getTime() || ""; card.style.borderLeftColor = color; if (!out && c.status !== "scheduled" && c.status !== "planned") card.style.opacity = "0.55";
     const headline = out ? c.curCust.toLocaleString() + " homes still without power"
       : (c.status === "scheduled" || c.status === "planned") ? "Planned outage · " + c.initCust.toLocaleString() + " homes"
       : "Power restored";
@@ -1096,6 +1104,7 @@ function appendProvinceCards(){
     const card = document.createElement("article");
     card.className = "card province-card"; card.style.borderLeftColor = "#60a5fa";
     const ps = plannedSummary(o);
+    card.dataset.start = (ps && ps.startTs) || "";
     card.innerHTML = '<h2><span class="dot c-60a5fa"></span>Planned · ' + esc(o.region) +
       (ps ? " · " + ps.homes + " homes" : "") + "</h2>" +
       '<div class="meta">' + (ps ? ps.meta : esc(fmtNums(o.latest))) +
@@ -1108,6 +1117,11 @@ function appendProvinceCards(){
     };
     list.appendChild(card);
   }
+  // Soonest first across BOTH feeds: city cards and SaskPower cards
+  // interleaved by start time, not city-then-province blocks.
+  [...list.querySelectorAll(".card")]
+    .sort((a,b) => (parseFloat(a.dataset.start)||Infinity) - (parseFloat(b.dataset.start)||Infinity))
+    .forEach(el => list.appendChild(el));
 }
 // Fit only once BOTH city + province data for the CURRENT mode are in:
 // fitting mid-switch used the previous mode's province bounds (whole
