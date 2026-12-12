@@ -665,7 +665,7 @@ async function loadInner(){
     if (shape){ shape.bindPopup(popup).addTo(layer); shapes.set(c.serial, shape); }
 
     const card = document.createElement("article");
-    card.className = "card"; card.style.borderLeftColor = color; if (!out && c.status !== "scheduled" && c.status !== "planned") card.style.opacity = "0.55";
+    card.className = "card"; card.dataset.serial = c.serial; card.style.borderLeftColor = color; if (!out && c.status !== "scheduled" && c.status !== "planned") card.style.opacity = "0.55";
     const headline = out ? c.curCust.toLocaleString() + " homes still without power"
       : (c.status === "scheduled" || c.status === "planned") ? "Planned outage · " + c.initCust.toLocaleString() + " homes"
       : "Power restored";
@@ -907,7 +907,7 @@ function updatePlayLabel(moveCam){
   const ev = timeline[i];
   document.getElementById("play-label").textContent = ev
     ? new Date(ev.t).toLocaleTimeString("en-CA",{hour:"numeric",minute:"2-digit"}) : "";
-  document.querySelectorAll(".card").forEach((el,j)=>el.classList.toggle("active", j===i));
+  document.querySelectorAll(".card").forEach(el=>el.classList.toggle("active", ev && el.dataset.serial===ev.c.serial));
   if (ev && moveCam){ const sh = shapes.get(ev.c.serial); if (sh && sh.getBounds) map.flyToBounds(sh.getBounds(), {padding:[30,30]}); }
 }
 document.getElementById("play-range").addEventListener("input", () => updatePlayLabel(true));
