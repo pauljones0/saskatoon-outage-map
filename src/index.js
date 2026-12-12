@@ -495,7 +495,49 @@ async function submitFeedback(request, env) {
   return json({ ok: true });
 }
 
-async function history(env, serial, serials) {
+// City-dropped cases: once a case leaves the feed it used to vanish from
+// the timeline entirely, even though the KV archive had its full history.
+// The cron maintains timeline:index (dropped/restored cases, 7 days, with
+// geometry) so the scrubber can include them; geometry is archived from
+// now on (older entries may only have history, no rings/coords).
+function cityTimeString(ts) {
+  const d = new Date(ts - 6 * 3600000); // Regina = UTC-6 year-round
+  let h = d.getUTCHours(); const ap = h >= 12 ? "PM" : "AM"; h = h % 12 || 12;
+  const pad = (n) => String(n).padStart(2, "0");
+  return d.getUTCFullYear() + "-" + pad(d.getUTCMonth()+1) + "-" + pad(d.getUTCDate()) +
+    " " + pad(h) + ":" + pad(d.getUTCMinutes()) + " " + ap;
+}
+function geomSig(c) {
+  const g = JSON.stringify([c.polygons || [], c.types || [], c.lat, c.lng]);
+  let h = 2166136261;
+  for (let i = 0; i < g.length; i++){ h ^= g.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(36) + "-" + g.length;
+}
+function archivedCase(e) {
+  if (!e || !e.serial || !Array.isArray(e.history) || !e.history.length) return null;
+  const first = e.history[0], last = e.history[e.history.length - 1];
+  const restoredAt = e.restoredAt || e.vanishedAt || null;
+  return {
+    serial: e.serial, desc: e.desc || "", planned: 0, status: "restored",
+    polygons: e.polygons || [], types: e.types || [],
+    lat: Number.isFinite(e.lat) ? e.lat : null, lng: Number.isFinite(e.lng) ? e.lng : null,
+    outTime: first.outTime || cityTimeString(e.firstSeen || first.ts),
+    initCust: Math.max(...e.history.map(h => h.initCust || 0)),
+    curCust: 0,
+    restoreTime: last.restoreTime || (restoredAt ? cityTimeString(restoredAt) : ""),
+    cause: last.cause || first.cause || "",
+    restoredAt, vanishedAt: e.vanishedAt || null, archived: true,
+    history: e.history,
+  };
+}
+async function history(env, serial, serials, dropped) {
+  if (dropped) {
+    const idx = (await env.REPORTS.get("timeline:index", "json")) || [];
+    const cutoff = Date.now() - 7 * 86400000;
+    const cases = idx.filter(c => (c.restoredAt || c.vanishedAt || 0) >= cutoff)
+      .sort((a,b) => (b.restoredAt||0) - (a.restoredAt||0)).slice(0, 100);
+    return new Response(JSON.stringify({ cases }), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=30, s-maxage=60, stale-while-revalidate=120" } });
+  }
   if (serials) {
     const list = serials.split(",").map(x => x.trim().slice(0,32)).filter(Boolean).slice(0,60);
     const out = {};
@@ -594,24 +636,49 @@ export default {
     }
     const activeCount = Object.keys(active).length;
     if (activeCount >= 8 && cases.length < activeCount / 4) return;
+    let timelineIdx = await env.REPORTS.get("timeline:index", "json");
+    let timelineChanged = false;
+    if (!Array.isArray(timelineIdx)) { // one-time backfill from case archive
+      timelineIdx = [];
+      try {
+        const seenNow = new Set(cases.map(c => c.serial));
+        const list = await env.REPORTS.list({ prefix: "case:", limit: 1000 });
+        for (const k of list.keys) {
+          if (k.name === "case:active") continue;
+          const e = await env.REPORTS.get(k.name, "json");
+          if (!e || seenNow.has(e.serial)) continue;
+          if (!(e.restoredAt || e.vanishedAt)) continue;
+          const ac = archivedCase(e);
+          if (ac) timelineIdx.push(ac);
+        }
+      } catch {}
+      timelineChanged = true;
+    }
+    const timelineBySerial = new Map(timelineIdx.map(c => [c.serial, c]));
     let activeChanged = false;
     const seen = new Set();
     for (const c of cases) {
       seen.add(c.serial);
       const prev = active[c.serial];
-      const changed = !prev || prev.curCust !== c.curCust || prev.status !== c.status;
+      const gs = geomSig(c);
+      const changed = !prev || prev.curCust !== c.curCust || prev.status !== c.status || prev.geomSig !== gs;
+      if (timelineBySerial.delete(c.serial)) timelineChanged = true; // back in feed
+      if (prev && prev.timelineArchived) { prev.timelineArchived = false; activeChanged = true; }
       if (changed) {
         const key = "case:" + c.serial;
         const entry = (await env.REPORTS.get(key, "json")) ||
           { serial: c.serial, desc: c.desc, firstSeen: now, history: [] };
-        entry.history.push({ ts: now, curCust: c.curCust, initCust: c.initCust, status: c.status, cause: c.cause, outTime: c.outTime, restoreTime: c.restoreTime });
+        if (!prev || prev.curCust !== c.curCust || prev.status !== c.status)
+          entry.history.push({ ts: now, curCust: c.curCust, initCust: c.initCust, status: c.status, cause: c.cause, outTime: c.outTime, restoreTime: c.restoreTime });
         entry.lastSeen = now; entry.desc = c.desc; entry.changedAt = now;
+        entry.polygons = c.polygons; entry.types = c.types; entry.lat = c.lat; entry.lng = c.lng;
         if (c.curCust === 0 && !entry.restoredAt) entry.restoredAt = now;
         if (c.curCust > 0) entry.restoredAt = null;
         entry.vanishedAt = null;
         await env.REPORTS.put(key, JSON.stringify(entry), { expirationTtl: 86400 * 90 });
         active[c.serial] = { curCust: c.curCust, initCust: Math.max(c.initCust, prev?.initCust || 0),
-          status: c.status, restoredAt: entry.restoredAt, vanishedAt: null };
+          status: c.status, restoredAt: entry.restoredAt, vanishedAt: null, geomSig: gs,
+          timelineArchived: prev?.timelineArchived || false };
         activeChanged = true;
       }
       if (c.curCust === 0) {
@@ -625,6 +692,25 @@ export default {
     // stay in the recent-index until their 6h window ends, then prune.
     for (const [serial, a] of Object.entries(active)) {
       if (seen.has(serial)) continue;
+      if (!a.timelineArchived) {
+        // First minute absent from the feed (restored-then-dropped, or
+        // vanished while still out): snapshot into the timeline index so
+        // the scrubber keeps it after case:active prunes it at 6h.
+        const e = await env.REPORTS.get("case:" + serial, "json");
+        if (e && e.history.length) {
+          if (a.curCust > 0 && !e.vanishedAt) {
+            const lastH = e.history[e.history.length - 1];
+            e.vanishedAt = now;
+            if (!e.restoredAt) e.restoredAt = now;
+            e.history.push({ ts: now, curCust: 0, initCust: lastH.initCust, status: "vanished", cause: lastH.cause, outTime: lastH.outTime, restoreTime: "" });
+            await env.REPORTS.put("case:" + serial, JSON.stringify(e), { expirationTtl: 86400 * 90 });
+            a.restoredAt = e.restoredAt; a.vanishedAt = now; a.curCust = 0;
+          }
+          const ac = archivedCase(e);
+          if (ac) { timelineBySerial.set(serial, ac); timelineChanged = true; }
+        }
+        a.timelineArchived = true; activeChanged = true;
+      }
       if (a.curCust > 0 && !a.vanishedAt) {
         const key = "case:" + serial;
         const e = await env.REPORTS.get(key, "json");
@@ -645,6 +731,15 @@ export default {
     }
     if (activeChanged)
       await env.REPORTS.put("case:active", JSON.stringify(active), { expirationTtl: 86400 * 90 });
+    {
+      const cutoff = now - 7 * 86400000;
+      const kept = [...timelineBySerial.values()]
+        .filter(c => (c.restoredAt || c.vanishedAt || 0) >= cutoff)
+        .sort((a,b) => (b.restoredAt||0) - (a.restoredAt||0)).slice(0, 100);
+      if (kept.length !== timelineBySerial.size) timelineChanged = true;
+      if (timelineChanged)
+        await env.REPORTS.put("timeline:index", JSON.stringify(kept), { expirationTtl: 86400 * 8 });
+    }
     try {
       const idxArr = [...recentIdx.values()]
         .filter(r => now - r.restoredAt < 6 * 3600000)
@@ -673,7 +768,7 @@ export default {
       if (sfs && sfs !== "same-origin") return new Response("forbidden", { status: 403 });
       return submitFeedback(request, env);
     }
-    if (url.pathname === "/outages/history") return withEtag(request, await history(env, url.searchParams.get("serial") || "", url.searchParams.get("serials")));
+    if (url.pathname === "/outages/history") return withEtag(request, await history(env, url.searchParams.get("serial") || "", url.searchParams.get("serials"), url.searchParams.get("dropped") === "1"));
     if (url.pathname === "/outages/stats") { if (await rateLimited(request, "stats", 30)) return tooMany(); return withEtag(request, await stats(env)); }
     if (url.pathname === "/outages/og.jpg") {
       // Served from Workers static assets (public/og.jpg), not the bundle.
@@ -907,7 +1002,15 @@ const PAGE = `<!doctype html>
     border-radius:999px; padding:.45rem .75rem; font-size:.75rem; font-weight:700; min-height:40px;
     white-space:nowrap; cursor:pointer; }
   #play-live.scrubbed { border-color:rgba(248,113,113,.6); background:rgba(248,113,113,.16); color:#f87171; }
-  #play-range { grid-area:track; width:100%; min-width:0; height:40px; margin:0; padding:0;
+  .play-track-wrap { grid-area:track; position:relative; min-width:0; height:40px; }
+  #play-ticks { position:absolute; left:11px; right:11px; top:50%; height:0; pointer-events:none; }
+  .play-tick { position:absolute; top:-5px; width:2px; height:10px; margin-left:-1px; border-radius:1px;
+    background:#8b98a9; opacity:.75; }
+  .play-tick.t-out { background:#f87171; height:12px; top:-6px; }
+  .play-tick.t-restored { background:#4ade80; height:12px; top:-6px; }
+  .play-tick.t-change { background:#fbbf24; }
+  .play-tick.t-prov-restored { background:#2dd4bf; }
+  #play-range { width:100%; min-width:0; height:40px; margin:0; padding:0;
     -webkit-appearance:none; appearance:none; background:transparent; cursor:pointer; }
   #play-range::-webkit-slider-runnable-track { height:4px; border-radius:2px;
     background:linear-gradient(to right,#e6edf3 0 var(--pct,100%),#333d4d var(--pct,100%) 100%); }
@@ -1089,7 +1192,7 @@ const PAGE = `<!doctype html>
     <button id="play-prev" class="play-nav" type="button" aria-label="Previous change"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h2.5v14H6zM20 5v14L9.5 12z"/></svg></button>
     <button id="play-btn" type="button" aria-label="Play timeline"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></button>
     <button id="play-next" class="play-nav" type="button" aria-label="Next change"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.5 5H18v14h-2.5zM4 5v14l10.5-7z"/></svg></button>
-    <input id="play-range" type="range" min="0" max="100" value="100" aria-label="Timeline">
+    <div class="play-track-wrap"><input id="play-range" type="range" min="0" max="100" value="100" aria-label="Timeline"><div id="play-ticks" aria-hidden="true"></div></div>
     <span id="play-label"></span>
     <button id="play-live" type="button" aria-label="Back to live">● Live</button>
   </div>
@@ -1249,6 +1352,11 @@ let layer = L.layerGroup().addTo(map);
 let chronoLayer = L.layerGroup(), chronoActive = false;
 const chronoCache = new Map(); // key -> {layer, sig} reused across scrub frames
 let historyBySerial = null, historyPromise = null;
+let archivedCases = []; // City-dropped cases from KV archive (timeline only)
+function timelineCases(){
+  const feed = new Set((lastCases||[]).map(c => c.serial));
+  return [...(lastCases||[]), ...archivedCases.filter(c => !feed.has(c.serial))];
+}
 let provHistory = null, provHistoryPromise = null;
 let mode = "current", shapes = new Map(), lastCases = [], fittedOnce = false;
 let cityLoadedMode = null, provinceLoadedMode = null, provinceShown = [], cityTotals = null;
@@ -1352,9 +1460,9 @@ function plannedExpired(o){ const ps = plannedSummary(o); return !!(ps && ps.end
 // (City Park, Caswell Hill…) via our cached proxy. Cached in localStorage
 // by ~110m grid cell; fetched lazily after render, shown cases only.
 const areaCache = (() => { try { return JSON.parse(localStorage.getItem("areaNames") || "{}"); } catch { return {}; } })();
-function areaKey(c){ return c.lat.toFixed(3) + "," + c.lng.toFixed(3); }
+function areaKey(c){ return Number.isFinite(c.lat) && Number.isFinite(c.lng) ? c.lat.toFixed(3) + "," + c.lng.toFixed(3) : ""; }
 function areaPrefix(c){
-  const a = areaCache[areaKey(c)];
+  const a = areaKey(c) && areaCache[areaKey(c)];
   return a ? "<b>" + esc(a) + "</b> · " : "";
 }
 let areaFetchSeq = 0;
@@ -1450,7 +1558,8 @@ async function loadInner(){
   window._fetchedAt = Date.parse(data.fetchedAt); tickUpdated();
   // Unchanged data (most 60s polls): skip full polygon/card rebuild —
   // the main-thread cost on dumb devices. Header/verdict still refresh.
-  const sig = mode + "|" + chronoActive + "|" + JSON.stringify(data.cases);
+  const sig = mode + "|" + chronoActive + "|" + JSON.stringify(data.cases) + "|" +
+    (chronoActive ? archivedCases.map(c => c.serial).join(",") : "");
   if (sig === window._renderSig && shapes.size){
     if (checkedPoint && !chronoActive) showVerdict(checkedPoint.lat, checkedPoint.lng, checkedLabel || null);
     return;
@@ -1458,11 +1567,12 @@ async function loadInner(){
   window._renderSig = sig;
 
   const changedAt = (c) => {
-    const rt = c.curCust === 0 && c.restoreTime ? parseCityTime(c.restoreTime).getTime() : 0;
+    const rt = c.curCust === 0 && c.restoreTime ? parseCityTime(c.restoreTime).getTime() : (c.restoredAt || 0);
     const ot = parseCityTime(c.outTime).getTime() || 0;
     return Math.max(rt || 0, ot);
   };
-  const shown = mode === "current" && !chronoActive ? data.cases.filter(c => c.curCust > 0) : data.cases;
+  const shown = mode === "current" && !chronoActive ? data.cases.filter(c => c.curCust > 0)
+    : chronoActive ? timelineCases() : data.cases;
   const cases = [...shown].sort((a,b)=> mode === "scheduled" ? (parseCityTime(a.outTime)-parseCityTime(b.outTime)) : (changedAt(b)-changedAt(a) || b.curCust-a.curCust));
   layer.clearLayers(); shapes.clear();
   if (!chronoActive && !map.hasLayer(layer)) layer.addTo(map);
@@ -1550,7 +1660,7 @@ async function loadInner(){
       (c.message ? "<br>" + esc(c.message) : "") + "</div>";
     const activate = () => {
       shrinkDrawerForCentering();
-      selectedSerial = c.serial;
+      selectedSerial = c.serial; selectedRegion = null;
       document.querySelectorAll(".card.active").forEach(e=>e.classList.remove("active"));
       card.classList.add("active");
       scrollCardIntoList(card);
@@ -1575,6 +1685,10 @@ async function loadInner(){
   buildTimeline();
   positionPlaybar();
   tryFit();
+  // Feed membership changed (case dropped/restored): refresh archive so
+  // the timeline gains dropped cases without waiting for re-entry.
+  if (mode === "current" && (!historyBySerial ||
+      historyBySerial._ids !== (lastCases||[]).map(c => c.serial).sort().join(","))) ensureHistory();
   if (checkedPoint && !chronoActive) showVerdict(checkedPoint.lat, checkedPoint.lng, checkedLabel || null);
 }
 function updateHeaderCounts(){
@@ -1589,12 +1703,121 @@ function updateHeaderCounts(){
   document.getElementById("s-affected-l").textContent = sched ? "city homes" : "affected";
   document.querySelector(".stat.hot").style.setProperty("--hot", sched ? "#60a5fa" : "#f87171");
 }
+// SaskPower state at playhead time, shared by chrono polygons and drawer
+// cards so they always agree. Archived regions use real snapshots;
+// pre-archive falls back to the updated-stamp heuristic.
+function provStateAt(entry, t){
+  // entry: merged {region, polygons, history?, live?}; archived snapshots
+  // once they exist, updated-stamp heuristic before archive start.
+  if (Array.isArray(entry.history) &&
+      (!provHistory || provHistory.since === null || t >= provHistory.since)){
+    let st = null, wasPresent = false;
+    for (const h of entry.history){ if (h.ts <= t){ if (h.present) wasPresent = true; st = h; } else break; }
+    if (!st || /^planned$/i.test(st.planned)) return null;
+    const restored = /restored/i.test(st.latest) || (!st.present && wasPresent);
+    if (!st.present && !restored) return { state:"notyet", latest:"", updated:st.updated };
+    return { state: restored ? "restored" : "out", latest: st.latest, updated: st.updated };
+  }
+  if (!entry.live && Array.isArray(entry.history)){
+    // Archived-only region (dropped from live feed), playhead before
+    // archive start: earliest snapshot is the best evidence available.
+    const h0 = entry.history.find(h => h.present) || entry.history[0];
+    if (!h0 || /^planned$/i.test(h0.planned)) return null;
+    const upd0 = parseProvUpdated(h0.updated, t);
+    const restored0 = /restored/i.test(h0.latest) && (upd0 === null || upd0 <= t);
+    return { state: restored0 ? "restored" : "out",
+      latest: restored0 ? h0.latest : (/restored/i.test(h0.latest) ? "" : h0.latest),
+      updated: h0.updated };
+  }
+  const live = entry.live || entry;
+  if (live.plannedBool ?? /^planned$/i.test(live.planned)) return null;
+  const upd = parseProvUpdated(live.updated, t);
+  const restoredText = live.restoredBool ?? /restored/i.test(live.latest);
+  if (!restoredText && upd !== null && upd > t)
+    return { state:"notyet", latest:"", updated: live.updated };
+  const restored = restoredText && (upd === null || upd <= t);
+  return { state: restored ? "restored" : "out", latest: live.latest, updated: live.updated };
+}
+function chronoProvinceEntries(){
+  const byRegion = new Map();
+  if (provHistory && Array.isArray(provHistory.regions))
+    for (const e of provHistory.regions)
+      if (e.history.some(h => h.present && !/^planned$/i.test(h.planned)))
+        byRegion.set(e.region, { region: e.region, polygons: e.polygons, history: e.history });
+  for (const o of (provinceData ? provinceData.outages : [])){
+    if (o.plannedBool ?? /^planned$/i.test(o.planned)) continue;
+    const cur = byRegion.get(o.region) || { region: o.region, polygons: o.polygons };
+    cur.live = o; if (!cur.polygons || !cur.polygons.length) cur.polygons = o.polygons;
+    byRegion.set(o.region, cur);
+  }
+  return [...byRegion.values()];
+}
+// Chronological drawer includes SaskPower areas (they were map-only, so a
+// prov-restored timeline stop had no card to scroll to). Cards rewind
+// with the playhead like city cards.
+function appendChronoProvinceCards(list){
+  const entries = chronoProvinceEntries();
+  const empty = list.querySelector(".empty"); if (empty && entries.length) empty.remove();
+  for (const entry of entries){
+    const card = document.createElement("article");
+    card.className = "card province-card chrono-province-card";
+    card.dataset.region = entry.region;
+    card.tabIndex = 0; card.setAttribute("role","button");
+    card.innerHTML = '<h2><span class="dot c-f87171"></span>SaskPower outage · ' + esc(entry.region) + "</h2>" +
+      '<div class="meta"></div>';
+    card.onclick = () => {
+      shrinkDrawerForCentering();
+      selectedRegion = entry.region; selectedSerial = null;
+      document.querySelectorAll(".card.active").forEach(e=>e.classList.remove("active"));
+      card.classList.add("active");
+      scrollCardIntoList(card);
+      renderChrono();
+      const pts = (entry.polygons || []).flat();
+      if (pts.length) fitCamera(L.latLngBounds(pts).pad(0.15), { maxZoom: 13 });
+      const hit = chronoCache.get("prov:" + entry.region + ":0");
+      if (hit) setTimeout(() => hit.layer.openPopup(), 380);
+    };
+    card.onkeydown = (e) => { if (e.key === "Enter" || e.key === " "){ e.preventDefault(); card.onclick(); } };
+    list.appendChild(card);
+  }
+  const ev = timeline[+document.getElementById("play-range").value];
+  refreshChronoProvinceCards(ev ? ev.t : Date.now());
+}
+function refreshChronoProvinceCards(t){
+  if (!chronoActive) return;
+  const byRegion = new Map(chronoProvinceEntries().map(e => [e.region, e]));
+  document.querySelectorAll(".chrono-province-card").forEach(card => {
+    const entry = byRegion.get(card.dataset.region);
+    if (!entry) return;
+    const st = provStateAt(entry, t);
+    let color, headline, meta, opacity;
+    if (!st || st.state === "notyet"){
+      color = "#fbbf24"; opacity = "0.45";
+      headline = "Not out yet · " + entry.region;
+      meta = "SaskPower area appears later in the timeline";
+    } else if (st.state === "restored"){
+      color = "#4ade80"; opacity = "0.55";
+      headline = "Power restored · " + entry.region;
+      meta = "SaskPower, updated <b>" + esc(st.updated) + "</b>";
+    } else {
+      color = "#f87171"; opacity = "";
+      headline = "SaskPower outage · " + entry.region;
+      meta = esc(fmtNums(st.latest)) + "<br><i>SaskPower, updated " + esc(st.updated) + "</i>";
+    }
+    const html = '<h2><span class="dot c-' + color.slice(1) + '"></span>' + esc(headline) + "</h2>" +
+      '<div class="meta">' + meta + "</div>";
+    if (card._chronoHtml !== html){ card._chronoHtml = html; card.innerHTML = html; }
+    card.style.borderLeftColor = color;
+    card.style.opacity = opacity;
+  });
+}
 // SaskPower planned areas get drawer cards too (Scheduled only): without
 // them the map showed 13 blue areas the list/counts pretended didn't exist.
 function appendProvinceCards(){
   const list = document.getElementById("list");
   list.querySelectorAll(".province-card").forEach(el => el.remove());
-  if (chronoActive || provinceLoadedMode !== mode || cityLoadedMode !== mode) return;
+  if (chronoActive){ appendChronoProvinceCards(list); return; }
+  if (provinceLoadedMode !== mode || cityLoadedMode !== mode) return;
   const empty = list.querySelector(".empty"); if (empty && provinceShown.length) empty.remove();
   for (const o of provinceShown){
     const card = document.createElement("article");
@@ -1610,7 +1833,7 @@ function appendProvinceCards(){
       "<br><i>SaskPower, updated " + esc(o.updated) + "</i></div>";
     card.onclick = () => {
       shrinkDrawerForCentering();
-      selectedSerial = null;
+      selectedSerial = null; selectedRegion = null;
       document.querySelectorAll(".card.active").forEach(e=>e.classList.remove("active"));
       card.classList.add("active");
       scrollCardIntoList(card);
@@ -2063,12 +2286,21 @@ function ensureHistory(){
     const out = {};
     try {
       const ids = (lastCases||[]).map(c => c.serial).join(",");
-      const r = await fetch("/outages/history?serials=" + encodeURIComponent(ids));
+      const [r, rd] = await Promise.all([
+        fetch("/outages/history?serials=" + encodeURIComponent(ids)),
+        fetch("/outages/history?dropped=1"),
+      ]);
       if (r.ok){ const d = await r.json(); Object.assign(out, d.histories || {}); }
+      if (rd.ok){
+        const dd = await rd.json();
+        archivedCases = Array.isArray(dd.cases) ? dd.cases : [];
+        for (const c of archivedCases) if (Array.isArray(c.history)) out[c.serial] = c.history;
+      }
     } catch {}
     out._ids = idsNow;
     historyBySerial = out;
     buildTimeline(); // rebuild with real change events; playhead time preserved
+    if (chronoActive) load(); // drawer gains dropped-case cards
   })();
   historyPromise._ids = idsNow;
   return historyPromise;
@@ -2083,7 +2315,7 @@ function ensureProvHistory(){
       if (r.ok){ const d = await r.json(); if (Array.isArray(d.regions)) provHistory = d; }
     } catch {}
     buildTimeline();
-    if (chronoActive) renderChrono();
+    if (chronoActive){ appendProvinceCards(); renderChrono(); }
   })();
   return provHistoryPromise;
 }
@@ -2097,7 +2329,7 @@ function buildTimeline(){
   const prevT = timeline[prevValue] ? timeline[prevValue].t : null;
   const wasAtEnd = prevMax === 0 || prevValue >= prevMax;
   timeline = [];
-  for (const c of (lastCases||[])){
+  for (const c of timelineCases()){
     if (c.status === "scheduled" || c.status === "planned") continue;
     const t = parseCityTime(c.outTime).getTime();
     if (Number.isFinite(t)) timeline.push({ t, c, kind:"out", count: c.initCust || c.curCust });
@@ -2142,8 +2374,29 @@ function buildTimeline(){
     timeline.forEach((ev,i)=>{ if (ev.t <= prevT) idx = i; });
     range.value = idx;
   } else range.value = Math.min(prevValue, +range.max);
+  renderPlayTicks();
   updatePlayLabel();
   positionPlaybar();
+}
+// Event ticks on the play track: one per timeline stop, coloured by kind,
+// so scrubbing shows where changes cluster before you drag.
+let _ticksSig = "";
+function renderPlayTicks(){
+  const box = document.getElementById("play-ticks");
+  if (!box) return;
+  const sig = timeline.length + "|" + (timeline[0]?.t || 0) + "|" + (timeline[timeline.length-1]?.t || 0);
+  if (sig === _ticksSig) return;
+  _ticksSig = sig;
+  box.innerHTML = "";
+  if (timeline.length < 2) return;
+  const frag = document.createDocumentFragment();
+  timeline.forEach((ev, i) => {
+    const tick = document.createElement("span");
+    tick.className = "play-tick t-" + ev.kind;
+    tick.style.left = (i / (timeline.length - 1) * 100) + "%";
+    frag.appendChild(tick);
+  });
+  box.appendChild(frag);
 }
 // State of one case at time t: null before it went out, else its rings with
 // the colour they had then. Geometry is the latest snapshot (the feed gives
@@ -2170,7 +2423,7 @@ function countAt(c, t){
 // the state AT that moment, not the final state. Updated in place (only
 // when the text actually changes) so scroll position never jitters.
 function refreshChronoCards(t){
-  for (const c of (lastCases||[])){
+  for (const c of timelineCases()){
     if (c.status === "scheduled" || c.status === "planned") continue;
     const card = document.querySelector('.card[data-serial="' + c.serial + '"]');
     if (!card) continue;
@@ -2237,34 +2490,26 @@ function renderChrono(){
   const want = new Map();
   const add = (key, make, style, popup) => want.set(key, { make, style, popup,
     sig: JSON.stringify(style) + "|" + popup });
-  const provArchived = provHistory && provHistory.since !== null && ev.t >= provHistory.since;
-  const provPoly = (id, polys, restored, popup) => polys.forEach((poly, i) =>
+  const provPoly = (id, polys, restored, popup) => polys.forEach((poly, i) => {
+    const hl = id === selectedRegion || id === ev.label;
     add("prov:" + id + ":" + i,
       () => L.polygon(poly, { pane:"provincePane" }),
-      { color: restored ? "#4ade80" : "#fca5a5", weight:1.2, dashArray:"5 4",
-        opacity:.8, fillColor: restored ? "#4ade80" : "#f87171", fillOpacity: restored ? .14 : .07 },
-      popup));
-  if (provArchived) for (const entry of provHistory.regions){
-    let st = null, wasPresent = false;
-    for (const h of entry.history){ if (h.ts <= ev.t){ if (h.present) wasPresent = true; st = h; } else break; }
-    if (!st || /^planned$/i.test(st.planned)) continue;
-    const restored = /restored/i.test(st.latest) || (!st.present && wasPresent);
-    if (!st.present && !restored) continue;
-    provPoly(entry.region, entry.polygons, restored, "<b>" + esc(entry.region) + "</b><br>" +
+      { color: restored ? "#4ade80" : "#fca5a5", weight: hl ? 3.5 : 1.2, dashArray:"5 4",
+        opacity: hl ? 1 : .8, fillColor: restored ? "#4ade80" : "#f87171", fillOpacity: restored ? .14 : .07 },
+      popup);
+  });
+  // Archived snapshots once they exist; before archive start, heuristic.
+  const provEntries = chronoProvinceEntries();
+  for (const entry of provEntries){
+    const st = provStateAt(entry, ev.t);
+    if (!st || st.state === "notyet") continue;
+    const restored = st.state === "restored";
+    provPoly(entry.region, entry.polygons || [], restored, "<b>" + esc(entry.region) + "</b><br>" +
       (restored ? "Power restored" : esc(fmtNums(st.latest))) +
       "<br><i>SaskPower, updated " + esc(st.updated) + "</i>");
   }
-  else if (provinceData) for (const o of provinceData.outages){
-    if (/^planned$/i.test(o.planned)) continue;
-    const upd = parseProvUpdated(o.updated, ev.t);
-    const restoredText = /restored/i.test(o.latest);
-    if (!restoredText && upd !== null && upd > ev.t) continue;
-    const restored = restoredText && (upd === null || upd <= ev.t);
-    provPoly(o.region, o.polygons, restored, "<b>" + esc(o.region) + "</b><br>" +
-      (restored ? "Power restored" : esc(fmtNums(o.latest))) +
-      "<br><i>SaskPower, updated " + esc(o.updated) + "</i>");
-  }
-  for (const c of (lastCases||[])){
+  refreshChronoProvinceCards(ev.t);
+  for (const c of timelineCases()){
     const st = stateAt(c, ev.t);
     if (!st) continue;
     const hl = c.serial === (ev.c && ev.c.serial) || c.serial === selectedSerial;
@@ -2327,7 +2572,7 @@ function exitChrono(reload = true){
 // Drawer follows the playhead: smooth-scroll the list (never the page) to
 // the card for the event at the playhead, unless the user just scrolled
 // the drawer by hand (then highlight only, for a few seconds).
-let lastChronoSerial = null, lastManualListScroll = 0, autoScrollUntil = 0, selectedSerial = null;
+let lastChronoSerial = null, lastManualListScroll = 0, autoScrollUntil = 0, selectedSerial = null, selectedRegion = null;
 function scrollCardIntoList(card){
   const list = document.getElementById("list");
   const lr = list.getBoundingClientRect(), cr = card.getBoundingClientRect();
@@ -2337,7 +2582,14 @@ function scrollCardIntoList(card){
   list.scrollTo({ top: Math.max(0, target), behavior: _reducedMotion ? "auto" : "smooth" });
 }
 function followPlayheadCard(ev){
-  if (!chronoActive || !ev || !ev.c){ if (!ev || !ev.c) lastChronoSerial = null; return; }
+  if (!chronoActive || !ev){ lastChronoSerial = null; return; }
+  if (!ev.c && ev.label){ // SaskPower stop: follow its drawer card
+    const card = document.querySelector('.chrono-province-card[data-region="' + CSS.escape(ev.label) + '"]');
+    if (card && Date.now() - lastManualListScroll >= 2500) scrollCardIntoList(card);
+    lastChronoSerial = null;
+    return;
+  }
+  if (!ev.c){ lastChronoSerial = null; return; }
   const card = document.querySelector('.card[data-serial="' + ev.c.serial + '"]');
   if (!card) return; // drawer still rebuilding; retry on next label update
   if (ev.c.serial === lastChronoSerial){
@@ -2377,8 +2629,11 @@ function updatePlayLabel(){
        : ev.kind === "restored" ? " · restored" : " · " + (ev.count ?? ev.c.curCust).toLocaleString() + " out");
   } else lbl.textContent = "";
   range.style.setProperty("--pct", (+range.max ? (+range.value / +range.max * 100) : 100) + "%");
+  range.setAttribute("aria-valuetext", lbl.textContent || "Live");
   document.querySelectorAll(".card").forEach(el =>
-    el.classList.toggle("active", chronoActive && !!ev && ((!!ev.c && el.dataset.serial === ev.c.serial) || el.dataset.serial === selectedSerial)));
+    el.classList.toggle("active", chronoActive && !!ev && ((!!ev.c && el.dataset.serial === ev.c.serial) ||
+      el.dataset.serial === selectedSerial ||
+      (!!el.dataset.region && (el.dataset.region === ev.label || el.dataset.region === selectedRegion)))));
   followPlayheadCard(ev);
   document.getElementById("play-prev").disabled = i <= 0;
   document.getElementById("play-next").disabled = i >= +range.max;
