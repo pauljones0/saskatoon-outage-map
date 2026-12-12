@@ -1,7 +1,8 @@
-# Saskatoon Outage Map
+# Saskatchewan Outages
 
-A better front end for the City of Saskatoon's power outage data, running as a
-single Cloudflare Worker. No build step, no framework, one ~47 KB file.
+A clearer front end for Saskatchewan power outage data — City of Saskatoon
+(Saskatoon Light & Power) and SaskPower together on one map — running as a
+single Cloudflare Worker. No build step, no framework.
 
 **Live demo: https://pauljones0.uk/outages**
 
@@ -11,68 +12,70 @@ single Cloudflare Worker. No build step, no framework, one ~47 KB file.
 
 ## Using the map
 
-- **Check your address**: type it in the address bar and hit Check — it
-  tells you whether the address falls inside a current outage area. The
-  target icon inside the left of the address bar does the same for your
-  current location and zooms to you.
-- **Report an outage**: tap **⚡ Report** and pick **Power is OFF here** or
-  **Power is ON here**. Your browser will ask for your location (or it uses
-  the address you just checked); the report appears as a marker on the map
-  and fades over 6 hours. One report per IP per minute, and a new report
-  replaces your old one; IPs are hashed, never stored, and coordinates are
-  rounded. Note: reporting here does *not* notify Saskatoon Light & Power —
-  to report an outage to the utility, call **306-975-2414**.
-- **Feedback**: tap the chat-bubble icon in the top row to suggest
-  improvements to the site itself. Feedback is stored privately for the
-  site operator, not shown on the map. One per IP per hour.
-- The glowing refresh icon in the top row shows auto-update is on (every
-  60 seconds, with "12s ago" beside it); tap it to pause or resume.
+- **Current** shows outages happening now across Saskatchewan: solid red
+  Saskatoon areas (flat-filled, overlaps don't double-darken) over a pale
+  dashed SaskPower wash. The header counts live outages, homes without
+  power, and homes affected in the last 6 hours.
+- **Scheduled** shows planned outages from both utilities, soonest first,
+  with start/end times and homes affected where the feed provides them.
+  Planned areas whose end time has passed are dropped even if the feed
+  still lists them.
+- **Timeline**: the play bar at the bottom scrubs through the chronology —
+  areas going out, partially restoring (green pockets), and coming back,
+  SaskPower restorations included. The drawer cards rewind with the
+  playhead. **● Live** is green when live, red when scrubbed back; tap it
+  to return. Scrubbing never moves the camera.
+- **Check your address**: type it (suggestions appear) and hit Check, tap
+  the target icon for your location, or long-press the map to drop a pin.
+  You get one verdict row: outage / planned / no outage, for city and
+  SaskPower areas alike. Navigating the map yourself clears the checked
+  address; the **Report** button only appears while a checked address is
+  present.
+- **Report**: with a checked address, tap **Report** and pick **Power is
+  OFF here** or **Power is ON here**. Reports draw as true 60-metre circles
+  (a few houses wide, so nobody is pinpointed; they vanish when zoomed
+  out), fade over 6 hours, one per IP per minute, a new report replaces
+  your old one. IPs are hashed with a secret salt, never stored;
+  coordinates are rounded to ~110 m. Reporting here does *not* notify your
+  utility — Saskatoon Light & Power: **306-975-2414**, SaskPower:
+  **310-2220**.
+- **Feedback**: the chat-bubble icon suggests improvements to the site
+  itself. Stored privately, one per IP per hour.
+- The rotating refresh icon shows auto-update is on (every 60 seconds);
+  tap it to pause. Pull down on the header to refresh manually.
+- The drawer drags to any height (tap cycles closed / middle / open);
+  tapping a card centres the row and highlights its area. Camera moves
+  account for the drawer and play bar on mobile.
 
-The City's official map is hard to read: overlapping feeder polygons, no
-sorting, no history. This map uses the same public data feed and adds:
+## How it works
 
-- **Current / Scheduled / 24h** with live totals in a single stats row
-- Plain-language cards sorted by homes still without power ("86 homes still
-  without power · out since 4:54 p.m., 2h 20m ago"), with cause and restore
-  estimate only when the City actually provides them — no feeder codes or
-  case numbers. Restored cases fade green; tap a card to zoom to it.
-- **Estimated dark area**, always on (no settings to fiddle with): a ~110 m
-  grid scored by overlapping still-out areas weighted by customer density
-  plus neighbour reports, so overlaps blend into a hotter colour where power
-  is most likely out instead of a tangle of outlines.
-- **Address checker**: is this address inside an outage area?
-- **Crowdsourced reports**: "power is OFF here / power is ON here" using
-  geolocation or a checked address, one report per IP per minute with
-  replacement (IP hashed, coordinates rounded), markers decaying over
-  6 hours. Reports boost/clear cells in the estimated-dark shading, and
-  stale "out" reports dim once the City marks their area restored.
-- **Feedback button** for site improvements (stored privately in KV)
-- **History archiving**: a cron snapshots the feed every minute into KV,
-  recording per-case timelines (customers-out changes, restoration time).
-  `/outages/history?serial=…` and `/outages/stats` expose timelines and
-  median restore duration — measured from the City's out-time, excluding
-  cases already restored when archiving first saw them — the basis for
-  predicting how long an outage will last, since the City's own estimate
-  is usually blank.
-- A `/outages/parcels?mode=…&serial=…` endpoint (no UI button) queries the
-  City's open-data parcel layer for streets/address ranges inside a case's
-  area, with a parcels-vs-customers ratio showing how coarse the area is.
+- **City feed**: `POST https://outages.saskatoon.ca/Outages/Home/UpdatePushpin`
+  (no params = current, `?M=s` = scheduled). Open XML, no auth. Multi-ring
+  cases are de-duplicated by serial so homes aren't double-counted;
+  per-ring `TYPE` codes separate still-out pockets from restored portions.
+- **SaskPower feed**: the public outage JSON + KML from saskpower.com,
+  integrated into the same Current/Scheduled views (planned areas only in
+  Scheduled). SaskPower publishes no customer counts for unplanned areas,
+  so those never inflate the header numbers.
+- **Archiving**: a cron snapshots both feeds into KV (write-on-change
+  only, to stay inside Cloudflare's free tier), building the timeline,
+  restore-duration stats, and a 6-hour "affected" index that survives the
+  City dropping restored cases from its feed. SaskPower has no history
+  feed, so its archive starts whenever you deploy.
+- **Address lookup**: OpenStreetMap Nominatim, proxied through the Worker
+  (Saskatoon-bounded first, province fallback, edge-cached).
+- **Basemap**: Esri World Dark Gray + Leaflet (SRI-pinned), strict CSP.
+- JSON endpoints under the route: `/api?mode=current|scheduled`,
+  `/province`, `/province-history`, `/reports`, `/history?serial=…`
+  (or `?serials=a,b,c`), `/stats`, `/geocode`, `/parcels` (City parcel
+  layer lookup, no UI), `/og.jpg` (social card image, static asset).
+  Responses carry cache headers and ETags (304s); unchanged polls skip re-rendering.
 
-## Data sources (all public)
-
-- Outages: `POST https://outages.saskatoon.ca/Outages/Home/UpdatePushpin`
-  (no params = current, `?M=s` = scheduled, `?M=t` = last 24 hours).
-  Open XML feed, no auth. Fields include feeder code, polygon, customers
-  affected/still out, cause, out/restore times.
-- Parcels: City of Saskatoon open data, ArcGIS layer
-  `gisext.saskatoon.ca/arcgisod/rest/services/OD/LandSurface/MapServer/1`
-- Basemap: Esri World Dark Gray (base + reference), Leaflet from CDN
-- Address lookup: OpenStreetMap Nominatim
-
-Note: outage polygons are coarse feeder hulls, not street-level boundaries.
-In one real case, a polygon with 80 customers out contained 672 parcels.
-Exact address-level status lives in the utility's smart-meter system and is
-not public; this map is explicit about that uncertainty.
+Note: outage polygons are coarse feeder/area hulls, not street-level
+boundaries. In one real case, a polygon with 80 customers out contained
+672 parcels. Exact address-level status lives in the utilities'
+smart-meter systems and is not public; this map is explicit about that
+uncertainty.
 
 ## Deploy
 
@@ -83,28 +86,22 @@ Requirements: a Cloudflare account and [Wrangler](https://developers.cloudflare.
 wrangler kv namespace create REPORTS
 #    -> copy the id it prints into wrangler.toml
 
-# 2. Edit wrangler.toml: set your route (domain + path)
-# 3. Deploy
+# 2. Set the report IP-hash salt (any random string)
+wrangler secret put REPORT_SALT
+
+# 3. Edit wrangler.toml: set your route (domain + path)
+# 4. Deploy
 wrangler deploy
 ```
 
 `wrangler.toml` in this repo is a template — replace the route pattern,
 zone name, and KV namespace id with your own. The cron trigger
-(`* * * * *`) powers the history archiving; remove it if you don't want
-snapshots (reports/feedback still work).
-
-The page is served at your route path (e.g. `/outages`), JSON at
-`/outages/api?mode=current|scheduled|last24`, parcels at
-`/outages/parcels?mode=…&serial=…`, reports at `/outages/reports`.
-
-## Adapting to another city
-
-The upstream feed format is a vendor OMS web-map product; other utilities
-using the same product expose the same `UpdatePushpin` XML. Change
-`UPSTREAM` at the top of `src/index.js`, the map centre, the report
-bounding box, and the parcel layer URL (or remove the parcels feature).
+(`* * * * *`) powers history archiving; remove it if you don't want
+snapshots (reports/feedback still work). Designed to stay inside
+Cloudflare's free tier: cache headers, ETag/304s, write-on-change KV,
+and shared upstream fetches (address lookup excepted).
 
 ## License
 
-MIT. Unofficial; not affiliated with the City of Saskatoon or Saskatoon
-Light & Power. Outage data © City of Saskatoon.
+MIT. Unofficial; not affiliated with the City of Saskatoon, Saskatoon
+Light & Power, or SaskPower. Outage data © City of Saskatoon / SaskPower.
