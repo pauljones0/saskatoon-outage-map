@@ -387,7 +387,7 @@ const PAGE = `<!doctype html>
            padding:1.2rem; width:min(480px, calc(100vw - 32px)); box-shadow:0 24px 80px rgba(0,0,0,.7); }
   dialog::backdrop { background:rgba(0,0,0,.6); backdrop-filter:blur(3px); }
   dialog h2 { margin:0 0 .8rem; font-size:1.1rem; }
-  #reset-toast { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(30dvh + 72px); z-index:1100;
+  #reset-toast { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(30dvh + 72px); z-index:950;
     background:rgba(22,28,38,.88); backdrop-filter:blur(14px); color:var(--text);
     border:1px solid rgba(255,255,255,.14); border-radius:999px; padding:.55rem 1.1rem;
     box-shadow:0 10px 34px rgba(0,0,0,.55); font-weight:600; }
@@ -423,7 +423,7 @@ const PAGE = `<!doctype html>
     border:1px solid rgba(255,255,255,.14); border-radius:999px; padding:.6rem 1.2rem; font-weight:600;
     opacity:0; pointer-events:none; transition:all .3s ease; white-space:nowrap; }
   #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
-  #playbar { position:absolute; left:12px; right:12px; bottom:calc(30dvh + 14px); z-index:900;
+  #playbar { position:absolute; z-index:950; left:12px; right:12px; bottom:calc(30dvh + 14px); z-index:900;
     display:flex; align-items:center; gap:.6rem; background:rgba(22,28,38,.85); backdrop-filter:blur(14px);
     border:1px solid rgba(255,255,255,.12); border-radius:999px; padding:.45rem .9rem; }
   #playbar[hidden] { display:none; }
