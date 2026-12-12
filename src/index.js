@@ -1,0 +1,610 @@
+// Saskatoon outage map — better front end on the City's own data feed.
+// Upstream: POST https://outages.saskatoon.ca/Outages/Home/UpdatePushpin
+//   (no params = current, ?M=s = scheduled, ?M=t = last 24 hours)
+// Returns XML <NewDataSet><OMSCASES>…</OMSCASES></NewDataSet>, no auth.
+// Deploy on any route you like, e.g. example.com/outages*
+// from anywhere on the main site.
+
+const UPSTREAM = "https://outages.saskatoon.ca/Outages/Home/UpdatePushpin";
+const MODES = { current: "", scheduled: "?M=s", last24: "?M=t" };
+
+function decodeEntities(s) {
+  return s
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
+    .replace(/&amp;/g, "&");
+}
+
+function field(block, tag) {
+  const m = block.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`));
+  return m ? decodeEntities(m[1].trim()) : "";
+}
+
+function statusOf(planned, caseStat, workStat) {
+  // Mirrors the City's own jOutageMap_Google_Map.js logic.
+  if (caseStat === 1) {
+    if (planned === 0) return "unverified";
+    if (planned <= 2) return "scheduled";
+    return "unknown";
+  }
+  if (caseStat === 5) return "momentary";
+  if (workStat >= 3) return "restored";
+  if (caseStat === 3) return "closed";
+  return planned > 0 ? "planned" : "unplanned";
+}
+
+function parseCases(xml) {
+  const cases = [];
+  const blocks = xml.match(/<OMSCASES>[\s\S]*?<\/OMSCASES>/g) || [];
+  for (const b of blocks) {
+    const planned = parseInt(field(b, "PLANNED") || "0", 10);
+    const caseStat = parseInt(field(b, "CASESTAT") || "0", 10);
+    const workStat = parseInt(field(b, "WORKSTAT") || "0", 10);
+    const coords = field(b, "COORDLIST")
+      .split(",").map(Number).filter((n) => Number.isFinite(n));
+    const polygon = [];
+    for (let i = 0; i + 1 < coords.length; i += 2) polygon.push([coords[i], coords[i + 1]]);
+    cases.push({
+      serial: field(b, "SERIAL").replace(/^\*/, ""),
+      desc: field(b, "DESC"),
+      notes: field(b, "NOTES"),
+      planned,
+      status: statusOf(planned, caseStat, workStat),
+      lat: parseFloat(field(b, "AVGLAT")),
+      lng: parseFloat(field(b, "AVGLONG")),
+      outTime: field(b, "OUTTIME"),
+      initCust: parseInt(field(b, "INITCUST") || "0", 10) || 0,
+      curCust: parseInt(field(b, "CURCUST") || "0", 10) || 0,
+      restoreTime: field(b, "RESTORETIM"),
+      cause: field(b, "DESC_CAUSE"),
+      message: field(b, "PUBLICMSG"),
+      polygon,
+    });
+  }
+  return cases;
+}
+
+async function api(mode) {
+  const res = await fetch(UPSTREAM + (MODES[mode] ?? ""), {
+    method: "POST",
+    headers: { "Content-Length": "0", "User-Agent": "saskatoon-outage-map (open-source front end)" },
+    cf: { cacheTtl: 30, cacheEverything: true },
+  });
+  if (!res.ok) {
+    return new Response(JSON.stringify({ error: `upstream ${res.status}` }), {
+      status: 502, headers: { "Content-Type": "application/json" },
+    });
+  }
+  const xml = await res.text();
+  const cases = parseCases(xml);
+  const body = JSON.stringify({
+    mode,
+    fetchedAt: new Date().toISOString(),
+    totals: {
+      outages: cases.length,
+      customersAffected: cases.reduce((a, c) => a + c.initCust, 0),
+      customersStillOut: cases.reduce((a, c) => a + c.curCust, 0),
+    },
+    cases,
+  });
+  return new Response(body, {
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "public, max-age=30",
+    },
+  });
+}
+
+async function parcels(mode, serial) {
+  const res = await fetch(UPSTREAM + (MODES[mode] ?? ""), {
+    method: "POST", headers: { "Content-Length": "0" },
+    cf: { cacheTtl: 30, cacheEverything: true },
+  });
+  const cases = parseCases(await res.text());
+  const c = cases.find((x) => x.serial === serial);
+  if (!c || c.polygon.length < 3)
+    return new Response(JSON.stringify({ error: "case not found" }), { status: 404, headers: { "Content-Type": "application/json" } });
+  const rings = [c.polygon.map(([lat, lng]) => [lng, lat])];
+  const body = new URLSearchParams({
+    geometry: JSON.stringify({ rings, spatialReference: { wkid: 4326 } }),
+    geometryType: "esriGeometryPolygon",
+    spatialRel: "esriSpatialRelIntersects",
+    outFields: "FullAddress,StreetName,StreetNumber,StreetSuff,StreetPostDir",
+    returnGeometry: "false", f: "json", resultRecordCount: "4000",
+  });
+  const r = await fetch("https://gisext.saskatoon.ca/arcgisod/rest/services/OD/LandSurface/MapServer/1/query", {
+    method: "POST", body,
+    headers: { "User-Agent": "Mozilla/5.0 (saskatoon-outage-map)" },
+    cf: { cacheTtl: 3600, cacheEverything: true },
+  });
+  const d = await r.json();
+  const feats = (d.features || []).map((f) => f.attributes);
+  const streets = {};
+  for (const a of feats) {
+    const key = [a.StreetName, a.StreetSuff, a.StreetPostDir].filter(Boolean).join(" ");
+    if (!streets[key]) streets[key] = { street: key, parcels: 0, min: Infinity, max: -Infinity };
+    const st = streets[key];
+    st.parcels++;
+    const n = parseInt(a.StreetNumber, 10);
+    if (Number.isFinite(n)) { st.min = Math.min(st.min, n); st.max = Math.max(st.max, n); }
+  }
+  return new Response(JSON.stringify({
+    serial, desc: c.desc, customersStillOut: c.curCust, customersAffected: c.initCust,
+    parcelsInPolygon: feats.length,
+    streets: Object.values(streets).sort((a, b) => b.parcels - a.parcels),
+  }), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=300" } });
+}
+
+async function ipHash(request) {
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ip + ":outages"));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
+}
+async function submitReport(request, env) {
+  let body;
+  try { body = await request.json(); } catch { return json({ error: "bad json" }, 400); }
+  const lat = Math.round(+body.lat * 10000) / 10000;
+  const lng = Math.round(+body.lng * 10000) / 10000;
+  const kind = ["out", "back", "light"].includes(body.kind) ? body.kind : null;
+  if (!kind || !Number.isFinite(lat) || !Number.isFinite(lng) ||
+      lat < 52.0 || lat > 52.3 || lng < -106.9 || lng > -106.4)
+    return json({ error: "outside Saskatoon or bad kind" }, 400);
+  const hash = await ipHash(request);
+  const gate = await env.REPORTS.get("gate:" + hash);
+  if (gate) return json({ error: "one report per IP per 30 minutes", retryAfterMin: 30 }, 429);
+  const now = Date.now();
+  await env.REPORTS.put("gate:" + hash, "1", { expirationTtl: 1800 });
+  await env.REPORTS.put("report:" + now + ":" + hash,
+    JSON.stringify({ lat, lng, kind, ts: now }), { expirationTtl: 21600 });
+  return json({ ok: true });
+}
+async function listReports(env) {
+  const list = await env.REPORTS.list({ prefix: "report:", limit: 500 });
+  const reports = [];
+  for (const k of list.keys) {
+    const v = await env.REPORTS.get(k.name);
+    if (v) reports.push(JSON.parse(v));
+  }
+  return json({ reports: reports.sort((a, b) => b.ts - a.ts) });
+}
+function json(obj, status = 200) {
+  return new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json" } });
+}
+
+async function submitFeedback(request, env) {
+  let body;
+  try { body = await request.json(); } catch { return json({ error: "bad json" }, 400); }
+  const text = String(body.text || "").trim().slice(0, 1000);
+  if (text.length < 3) return json({ error: "feedback too short" }, 400);
+  const hash = await ipHash(request);
+  if (await env.REPORTS.get("fbgate:" + hash))
+    return json({ error: "one feedback per IP per hour" }, 429);
+  await env.REPORTS.put("fbgate:" + hash, "1", { expirationTtl: 3600 });
+  await env.REPORTS.put("feedback:" + Date.now() + ":" + hash,
+    JSON.stringify({ text, ts: Date.now() }));
+  return json({ ok: true });
+}
+
+async function history(env, serial) {
+  const entry = await env.REPORTS.get("case:" + serial, "json");
+  if (!entry) return json({ error: "no history yet (archiving started recently)" }, 404);
+  return json(entry);
+}
+async function stats(env) {
+  const list = await env.REPORTS.list({ prefix: "case:", limit: 1000 });
+  const done = [];
+  for (const k of list.keys) {
+    const e = await env.REPORTS.get(k.name, "json");
+    if (e && e.restoredAt && e.history.length) {
+      const start = e.history[0].ts;
+      done.push({ serial: e.serial, desc: e.desc, durationMin: Math.round((e.restoredAt - start) / 60000),
+        maxOut: Math.max(...e.history.map(h => h.initCust)), cause: e.history[0].cause });
+    }
+  }
+  const durations = done.map(d => d.durationMin).sort((a, b) => a - b);
+  const median = durations.length ? durations[Math.floor(durations.length / 2)] : null;
+  return json({ restoredCases: done.length, medianDurationMin: median, cases: done.slice(-50) });
+}
+
+export default {
+  async scheduled(event, env) {
+    const res = await fetch(UPSTREAM, { method: "POST", headers: { "Content-Length": "0" } });
+    const cases = parseCases(await res.text());
+    const now = Date.now();
+    for (const c of cases) {
+      const key = "case:" + c.serial;
+      const prev = await env.REPORTS.get(key, "json");
+      const entry = prev || { serial: c.serial, desc: c.desc, firstSeen: now, history: [] };
+      const last = entry.history[entry.history.length - 1];
+      if (!last || last.curCust !== c.curCust || last.status !== c.status) {
+        entry.history.push({ ts: now, curCust: c.curCust, initCust: c.initCust, status: c.status, cause: c.cause, outTime: c.outTime, restoreTime: c.restoreTime });
+      }
+      entry.lastSeen = now; entry.desc = c.desc;
+      if (c.curCust === 0 && !entry.restoredAt) entry.restoredAt = now;
+      await env.REPORTS.put(key, JSON.stringify(entry), { expirationTtl: 86400 * 90 });
+    }
+  },
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname === "/outages/report" && request.method === "POST") return submitReport(request, env);
+    if (url.pathname === "/outages/reports") return listReports(env);
+    if (url.pathname === "/outages/feedback" && request.method === "POST") return submitFeedback(request, env);
+    if (url.pathname === "/outages/history") return history(env, url.searchParams.get("serial") || "");
+    if (url.pathname === "/outages/stats") return stats(env);
+    if (url.pathname === "/outages/parcels") {
+      return parcels(url.searchParams.get("mode") || "current", url.searchParams.get("serial") || "");
+    }
+    if (url.pathname === "/outages/api") {
+      return api(url.searchParams.get("mode") || "current");
+    }
+    if (url.pathname === "/outages" || url.pathname === "/outages/") {
+      return new Response(PAGE, {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "public, max-age=300",
+          "X-Robots-Tag": "noindex, nofollow",
+        },
+      });
+    }
+    return new Response("Not found", { status: 404 });
+  },
+};
+
+const PAGE = `<!doctype html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Saskatoon Outages</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { color-scheme: dark; --bg:#0c0f14; --panel:#12161e; --line:#232b38; --text:#e8ecf2; --dim:#8d99ab; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem 1.4rem; padding:.65rem 1rem;
+           background:var(--panel); border-bottom:1px solid var(--line); }
+  header h1 { font-size:1.1rem; margin:0; letter-spacing:.01em; }
+  .stat b { font-size:1.35rem; font-variant-numeric:tabular-nums; }
+  .stat span { color:var(--dim); font-size:.72rem; text-transform:uppercase; letter-spacing:.06em; }
+  .stat.hot b { color:#f87171; }
+  #updated { margin-left:auto; color:var(--dim); font-size:.82rem; }
+  .toolbar { display:flex; flex-wrap:wrap; gap:.45rem; align-items:center; padding:.5rem 1rem;
+             background:var(--panel); border-bottom:1px solid var(--line); }
+  .toolbar button, .toolbar input { font:inherit; border-radius:999px; border:1px solid #2e3949;
+    background:#1a212d; color:var(--text); padding:.34rem .95rem; }
+  .toolbar button { cursor:pointer; }
+  .toolbar button[aria-pressed="true"] { background:#2563eb; border-color:#2563eb; color:#fff; }
+  .toolbar form { display:flex; gap:.45rem; margin-left:auto; }
+  .toolbar input { width:min(300px,55vw); }
+  #addr-result { width:100%; font-size:.88rem; color:var(--dim); }
+  #addr-result b { color:var(--text); }
+  main { display:grid; grid-template-columns:360px 1fr; height:calc(100dvh - 132px); }
+  #list { overflow-y:auto; border-right:1px solid var(--line); }
+  #map { height:100%; background:var(--bg); }
+  .group { padding:.55rem 1rem .3rem; font-size:.74rem; font-weight:700; letter-spacing:.07em;
+           text-transform:uppercase; color:var(--dim); position:sticky; top:0; background:var(--bg); }
+  .card { padding:.65rem 1rem; border-bottom:1px solid #171e29; cursor:pointer; border-left:4px solid transparent; }
+  .card:hover, .card.active { background:#161d29; }
+  .card h2 { font-size:.95rem; margin:0 0 .2rem; display:flex; gap:.5rem; align-items:center; flex-wrap:wrap; }
+  .pill { font-size:.66rem; font-weight:800; text-transform:uppercase; letter-spacing:.05em;
+          padding:.12rem .5rem; border-radius:999px; color:#0b0e13; }
+  .feeder { font-family:ui-monospace,monospace; font-size:.8rem; color:#c4cfdd; }
+  .meta { color:#a7b3c4; font-size:.86rem; }
+  .meta b { color:var(--text); }
+  .empty { padding:2.5rem 1rem; color:var(--dim); text-align:center; }
+  footer { padding:.4rem 1rem; color:#66738a; font-size:.78rem; background:var(--panel); }
+  footer a { color:#93a1b3; }
+  .legend { background:rgba(18,22,30,.92); border:1px solid var(--line); border-radius:10px;
+            padding:.55rem .8rem; font-size:.8rem; line-height:1.7; color:var(--text); }
+  .legend i { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:.45rem; vertical-align:-1px; }
+  .leaflet-popup-content { font:14px/1.5 system-ui,sans-serif; }
+  @media (max-width:760px) {
+    main { grid-template-columns:1fr; grid-template-rows:52dvh 1fr; height:calc(100dvh - 150px); }
+    #list { order:2; border-right:none; border-top:1px solid var(--line); }
+    #map { order:1; }
+    .toolbar form { margin-left:0; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Saskatoon Outages</h1>
+  <div class="stat"><b id="s-outages">–</b> <span>cases</span></div>
+  <div class="stat hot"><b id="s-still">–</b> <span>customers still out</span></div>
+  <div class="stat"><b id="s-affected">–</b> <span>affected</span></div>
+  <div id="updated"></div>
+</header>
+<div class="toolbar">
+  <button data-mode="current" aria-pressed="true">Current</button>
+  <button data-mode="scheduled" aria-pressed="false">Scheduled</button>
+  <button data-mode="last24" aria-pressed="false">Last 24 hours</button>
+  <button id="fit" type="button">Fit to outages</button>
+  <button id="heat" type="button" aria-pressed="false" title="Estimated probability an address is dark, from overlapping polygons + reports">Estimated dark area</button>
+  <button data-report="out" type="button" title="Report power out at my location">⚡ Power out here</button>
+  <button data-report="back" type="button" title="Report power back at my location">✓ Power back</button>
+  <button data-report="light" type="button" title="Report a dark traffic light at my location">🚦 Light out</button>
+  <button id="feedback-btn" type="button" title="Suggest an improvement to this site">💬 Feedback</button>
+  <form id="addr-form">
+    <input id="addr" type="search" placeholder="Check an address…" autocomplete="street-address">
+    <button type="submit">Check</button>
+  </form>
+  <div id="addr-result" hidden></div>
+</div>
+<main>
+  <section id="list" aria-label="Outage list"></section>
+  <section id="map" aria-label="Outage map"></section>
+</main>
+<footer>Data: City of Saskatoon outage feed (<a href="https://outages.saskatoon.ca/outages/Home/OutageMap">official map</a>), refreshed every minute. Polygons are the City's feeder areas, not street-level boundaries. Unofficial front end.</footer>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const map = L.map("map", { preferCanvas:true }).setView([52.1332,-106.6700], 12);
+L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+  { attribution:"Esri, HERE, Garmin, OpenStreetMap contributors", maxZoom:16 }).addTo(map);
+L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+  { maxZoom:16 }).addTo(map);
+const legend = L.control({ position:"bottomright" });
+legend.onAdd = () => { const d = L.DomUtil.create("div","legend");
+  d.innerHTML = '<i style="background:#f87171"></i>Still out<br><i style="background:#4ade80"></i>Restored (0 out)<br>' +
+    '<i style="background:#fbbf24"></i>Planned / scheduled<br><i style="background:#c084fc"></i>Unverified';
+  return d; };
+legend.addTo(map);
+
+let layer = L.layerGroup().addTo(map);
+let mode = "current", shapes = new Map(), lastCases = [], fittedOnce = false;
+
+function parseCityTime(s) {
+  const m = String(s || "").match(/(\\d{4})-(\\d{2})-(\\d{2}) (\\d{1,2}):(\\d{2})\\s*(AM|PM)?/i);
+  if (!m) return new Date(s);
+  let h = +m[4];
+  if (m[6] && m[6].toUpperCase() === "PM" && h < 12) h += 12;
+  if (m[6] && m[6].toUpperCase() === "AM" && h === 12) h = 0;
+  return new Date(+m[1], +m[2]-1, +m[3], h, +m[5]);
+}
+function fmtTime(s) {
+  if (!s) return "not given";
+  const d = parseCityTime(s);
+  return isNaN(d) ? s : d.toLocaleString("en-CA",{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
+}
+function ago(s) {
+  const d = parseCityTime(s); if (isNaN(d)) return "";
+  const mins = Math.round((Date.now()-d)/60000);
+  if (mins < 0){ const a = Math.abs(mins); return "starts in " + (a >= 1440 ? Math.floor(a/1440) + "d " + Math.floor(a%1440/60) + "h" : a >= 60 ? Math.floor(a/60) + "h " + (a%60) + "m" : a + " min"); }
+  if (mins < 60) return mins + " min ago";
+  return Math.floor(mins/60) + "h " + (mins%60) + "m ago";
+}
+function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function feederOf(c){ return (c.desc || "").split("_")[0] || "Unknown area"; }
+function isOut(c){ return c.curCust > 0; }
+function colorOf(c){
+  if (c.status === "scheduled" || c.status === "planned") return "#fbbf24";
+  if (c.status === "unverified") return "#c084fc";
+  if (!isOut(c)) return "#4ade80";
+  return "#f87171";
+}
+function pointInPolygon(lat, lng, poly){
+  let inside = false;
+  for (let i=0, j=poly.length-1; i<poly.length; j=i++){
+    const [yi,xi] = poly[i], [yj,xj] = poly[j];
+    if (((yi>lat) !== (yj>lat)) && (lng < (xj-xi)*(lat-yi)/(yj-yi)+xi)) inside = !inside;
+  }
+  return inside;
+}
+
+async function load(){
+  const res = await fetch("/outages/api?mode=" + mode);
+  const data = await res.json();
+  lastCases = data.cases;
+  document.getElementById("s-outages").textContent = data.totals.outages;
+  document.getElementById("s-still").textContent = data.totals.customersStillOut.toLocaleString();
+  document.getElementById("s-affected").textContent = data.totals.customersAffected.toLocaleString();
+  document.getElementById("updated").textContent =
+    "Updated " + new Date(data.fetchedAt).toLocaleTimeString("en-CA",{hour:"numeric",minute:"2-digit",second:"2-digit"});
+
+  const cases = [...data.cases].sort((a,b)=>
+    feederOf(a).localeCompare(feederOf(b)) ||
+    (isOut(b)-isOut(a)) || b.curCust-a.curCust || b.initCust-a.initCust);
+  layer.clearLayers(); shapes.clear();
+  const list = document.getElementById("list");
+  list.innerHTML = cases.length ? "" : '<div class="empty">No outages in this view. 🎉</div>';
+  let lastGroup = null;
+
+  for (const c of cases){
+    const color = colorOf(c), out = isOut(c);
+    const popup = "<b>" + esc(c.status) + "</b> · case #" + esc(c.serial) +
+      "<br><span style='font-family:monospace'>" + esc(c.desc) + "</span>" +
+      "<br>Out since " + fmtTime(c.outTime) + " (" + ago(c.outTime) + ")" +
+      "<br><b>" + c.curCust.toLocaleString() + "</b> still out of " + c.initCust.toLocaleString() + " affected" +
+      "<br>Cause: " + esc(c.cause || "unknown") +
+      "<br>Est. restore: " + fmtTime(c.restoreTime) +
+      (c.message ? "<br>" + esc(c.message) : "");
+    let shape = null;
+    if (c.polygon.length >= 3)
+      shape = L.polygon(c.polygon, { color, weight: out?2.5:1.5, fillColor:color,
+        fillOpacity: out?0.32:0.10, opacity: out?0.95:0.55 });
+    else if (Number.isFinite(c.lat) && Number.isFinite(c.lng))
+      shape = L.circleMarker([c.lat,c.lng], { radius:9, color, weight:2, fillColor:color, fillOpacity:0.5 });
+    if (shape){ shape.bindPopup(popup).addTo(layer); shapes.set(c.serial, shape); }
+
+    const group = feederOf(c);
+    if (group !== lastGroup){
+      lastGroup = group;
+      const g = document.createElement("div"); g.className = "group";
+      g.textContent = group; list.appendChild(g);
+    }
+    const card = document.createElement("article");
+    card.className = "card"; card.style.borderLeftColor = color; if (!out && c.status !== "scheduled" && c.status !== "planned") card.style.opacity = "0.55";
+    card.innerHTML = '<h2><span class="pill" style="background:' + color + '">' +
+      ((c.status === "scheduled" || c.status === "planned") ? esc(c.status) : out ? esc(c.status) : "restored") + "</span>#" + esc(c.serial) +
+      " · " + c.curCust.toLocaleString() + " still out</h2>" +
+      '<div class="feeder">' + esc(c.desc) + "</div>" +
+      '<div class="meta">Out since <b>' + fmtTime(c.outTime) + "</b> (" + ago(c.outTime) + ") · " +
+      c.initCust.toLocaleString() + " affected · cause: <b>" + esc(c.cause || "unknown") + "</b><br>" +
+      "Est. restore: <b>" + fmtTime(c.restoreTime) + "</b>" +
+      (c.message ? "<br>" + esc(c.message) : "") + "</div>";
+    const activate = () => {
+      document.querySelectorAll(".card.active").forEach(e=>e.classList.remove("active"));
+      card.classList.add("active");
+      const s = shapes.get(c.serial);
+      if (s){ if (s.getBounds) map.fitBounds(s.getBounds().pad(0.25), { maxZoom: 16 }); else map.setView(s.getLatLng(),15); s.openPopup(); }
+    };
+    const btn = document.createElement("button");
+    btn.textContent = "Streets in polygon";
+    btn.style.cssText = "margin-top:.45rem;font:inherit;font-size:.82rem;border-radius:999px;border:1px solid #2e3949;background:#1a212d;color:var(--text);padding:.25rem .8rem;cursor:pointer";
+    const detail = document.createElement("div");
+    detail.className = "meta"; detail.style.marginTop = ".45rem";
+    btn.onclick = async (e) => {
+      e.stopPropagation();
+      detail.textContent = "Querying City parcels…";
+      try {
+        const r = await fetch("/outages/parcels?mode=" + mode + "&serial=" + encodeURIComponent(c.serial));
+        const d = await r.json();
+        detail.innerHTML = "<b>" + d.parcelsInPolygon.toLocaleString() + " parcels</b> in polygon vs <b>" +
+          d.customersStillOut.toLocaleString() + " customers out</b> — polygon is a feeder hull, only a subset is actually dark.<br>" +
+          d.streets.map(s => esc(s.street) + (Number.isFinite(s.min) ? " " + s.min + "–" + s.max : "") +
+            " (" + s.parcels + ")").join("<br>");
+      } catch { detail.textContent = "Parcel query failed."; }
+    };
+    card.appendChild(btn); card.appendChild(detail);
+    card.onclick = activate;
+    card.onmouseenter = () => { const s = shapes.get(c.serial);
+      if (s && s.setStyle) s.setStyle({ weight:4, fillOpacity:0.5 }); };
+    card.onmouseleave = () => { const s = shapes.get(c.serial);
+      if (s && s.setStyle) s.setStyle({ weight: out?2.5:1.5, fillOpacity: out?0.32:0.10 }); };
+    if (shape) shape.on("click", () => { activate(); card.scrollIntoView({block:"nearest",behavior:"smooth"}); });
+    list.appendChild(card);
+  }
+  if (!fittedOnce && cases.length){ fittedOnce = true; fitToOutages(); }
+  if (heatOn) renderHeat();
+}
+function fitToOutages(){
+  const bounds = [];
+  for (const s of shapes.values()) if (s.getBounds) bounds.push(s.getBounds());
+  if (bounds.length) map.fitBounds(bounds.reduce((a,b)=>a.extend(b)).pad(0.08), { maxZoom: 15 });
+}
+document.getElementById("fit").onclick = fitToOutages;
+document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
+  mode = b.dataset.mode; fittedOnce = false;
+  document.getElementById("addr-result").hidden = true;
+  document.querySelectorAll("[data-mode]").forEach(x=>x.setAttribute("aria-pressed", x===b));
+  load();
+});
+document.getElementById("addr-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const q = document.getElementById("addr").value.trim();
+  const out = document.getElementById("addr-result");
+  if (!q) return;
+  out.hidden = false; out.textContent = "Looking up…";
+  try {
+    const r = await fetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" +
+      encodeURIComponent(q + ", Saskatoon, SK"));
+    const hits = await r.json();
+    if (!hits.length){ out.textContent = "Address not found."; return; }
+    const lat = +hits[0].lat, lng = +hits[0].lon;
+    L.marker([lat,lng]).addTo(map).bindPopup(esc(hits[0].display_name)).openPopup();
+    map.setView([lat,lng], 15);
+    const inside = lastCases.filter(c => c.polygon.length>=3 && pointInPolygon(lat,lng,c.polygon));
+    out.innerHTML = inside.length
+      ? "<b>" + esc(q) + "</b> is inside " +
+        inside.map(c => "case #" + esc(c.serial) + " (" + c.curCust.toLocaleString() + " still out, " + esc(c.desc) + ")").join("; ") + "."
+      : "<b>" + esc(q) + "</b> is not inside any outage area in this view.";
+  } catch { out.textContent = "Address lookup failed."; }
+};
+let reportLayer = L.layerGroup().addTo(map);
+let heatLayer = L.layerGroup();
+let heatOn = false, lastReports = [];
+function renderHeat(){
+  heatLayer.clearLayers();
+  if (!heatOn) return;
+  const out = lastCases.filter(c => c.curCust > 0 && c.polygon.length >= 3);
+  if (!out.length) return;
+  let minLat=90,maxLat=-90,minLng=180,maxLng=-180;
+  for (const c of out) for (const [la,ln] of c.polygon){
+    minLat=Math.min(minLat,la); maxLat=Math.max(maxLat,la);
+    minLng=Math.min(minLng,ln); maxLng=Math.max(maxLng,ln);
+  }
+  const step = 0.0012; // ~110m cells
+  for (let la=minLat; la<maxLat; la+=step) for (let ln=minLng; ln<maxLng; ln+=step){
+    const clat = la+step/2, clng = ln+step/2;
+    let score = 0;
+    for (const c of out){
+      if (!pointInPolygon(clat, clng, c.polygon)) continue;
+      // density: customers out spread over polygon area (deg^2 approx)
+      let area = 0; const p = c.polygon;
+      for (let i=0,j=p.length-1;i<p.length;j=i++) area += (p[j][1]+p[i][1])*(p[j][0]-p[i][0]);
+      area = Math.abs(area/2) || 1e-6;
+      score += c.curCust / (area * 1e6); // customers per ~km2-ish unit
+    }
+    // reports: fresh ground truth boosts/clears nearby cells
+    for (const rep of lastReports){
+      const d = Math.hypot(rep.lat-clat, (rep.lng-clng)*0.61);
+      if (d > 0.004) continue;
+      const ageH = (Date.now()-rep.ts)/3600000;
+      const w = Math.max(0, 1-ageH/6) * (1-d/0.004);
+      if (rep.kind === "out" || rep.kind === "light") score += 400*w;
+      if (rep.kind === "back") score -= 600*w;
+    }
+    if (score <= 5) continue;
+    const t = Math.min(1, Math.log10(score) / 3); // log scale
+    const color = t > 0.66 ? "#ef4444" : t > 0.4 ? "#f97316" : "#facc15";
+    L.rectangle([[la,ln],[la+step,ln+step]],
+      { color, weight:0, fillColor:color, fillOpacity:0.12+0.5*t, interactive:false }).addTo(heatLayer);
+  }
+}
+document.getElementById("heat").onclick = (e) => {
+  heatOn = !heatOn;
+  e.currentTarget.setAttribute("aria-pressed", heatOn);
+  if (heatOn){ heatLayer.addTo(map); renderHeat(); } else map.removeLayer(heatLayer);
+};
+async function loadReports(){
+  try {
+    const r = await fetch("/outages/reports"); const d = await r.json();
+    lastReports = d.reports; if (heatOn) renderHeat();
+    reportLayer.clearLayers();
+    for (const rep of d.reports){
+      const ageH = (Date.now() - rep.ts) / 3600000;
+      const opacity = Math.max(0.15, 1 - ageH / 6);
+      const color = rep.kind === "back" ? "#4ade80" : rep.kind === "light" ? "#fbbf24" : "#f87171";
+      const label = rep.kind === "back" ? "Power back" : rep.kind === "light" ? "Traffic light out" : "Power out";
+      L.circleMarker([rep.lat, rep.lng], { radius:8, color, weight:2, fillColor:color, fillOpacity:0.55*opacity, opacity })
+        .bindPopup("<b>" + label + "</b> — reported " + Math.round(ageH*60) + " min ago")
+        .addTo(reportLayer);
+    }
+  } catch {}
+}
+document.querySelectorAll("[data-report]").forEach(b => b.onclick = () => {
+  const kind = b.dataset.report;
+  const out = document.getElementById("addr-result");
+  out.hidden = false; out.textContent = "Getting your location…";
+  navigator.geolocation.getCurrentPosition(async (pos) => {
+    const r = await fetch("/outages/report", { method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({ lat: pos.coords.latitude, lng: pos.coords.longitude, kind }) });
+    const d = await r.json();
+    out.textContent = r.ok ? "Report posted. Thanks — it fades over 6 hours."
+      : (d.error || "Report failed.");
+    if (r.ok) loadReports();
+  }, () => { out.textContent = "Location unavailable — enable location to report."; },
+  { enableHighAccuracy:true, timeout:10000 });
+});
+document.getElementById("feedback-btn").onclick = async () => {
+  const text = prompt("How could this map be better?");
+  if (!text || text.trim().length < 3) return;
+  const out = document.getElementById("addr-result");
+  const r = await fetch("/outages/feedback", { method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({ text }) });
+  const d = await r.json();
+  out.hidden = false;
+  out.textContent = r.ok ? "Feedback sent. Thanks!" : (d.error || "Feedback failed.");
+};
+fetch("/outages/stats").then(r=>r.json()).then(d=>{
+  if (d.medianDurationMin) document.querySelector("footer").innerHTML +=
+    " Typical outage so far: <b>" + d.medianDurationMin + " min</b> median across " + d.restoredCases + " restored cases we have archived.";
+}).catch(()=>{});
+load();
+loadReports();
+setInterval(load, 60000);
+setInterval(loadReports, 60000);
+</script>
+</body>
+</html>`;
