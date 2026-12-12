@@ -824,6 +824,19 @@ const PAGE = `<!doctype html>
   .menu-wrap { order:3; flex:0 0 auto; }
   #report-btn { padding:.45rem 1rem; min-height:40px; }
   main { display:grid; grid-template-columns:360px 1fr; flex:1; min-height:0; }
+  @media (min-width:761px){
+    #sheet { display:flex; flex-direction:column; min-height:0; overflow:hidden; }
+    #sheet #list { flex:1; min-height:0; }
+    #handle { display:none; }
+  }
+  @media (max-width:380px){
+    .stats { gap:.55rem; } .stat { font-size:.68rem; } .stat b { font-size:.92rem; }
+    #updated { display:none; }
+    header h1 { font-size:.92rem; }
+  }
+  @media (max-height:500px) and (min-width:761px){
+    header { padding:.3rem .8rem; } .stats { font-size:.8rem; }
+  }
   #list { overflow-y:auto; border-right:1px solid var(--line); padding-bottom:15dvh; }
   #map { height:100%; background:var(--bg); }
   .group { padding:.55rem 1rem .3rem; font-size:.74rem; font-weight:700; letter-spacing:.07em;
@@ -842,7 +855,9 @@ const PAGE = `<!doctype html>
   footer a { color:#93a1b3; }
   .legend { background:rgba(18,22,30,.92); border:1px solid var(--line); border-radius:10px;
             padding:.55rem .8rem; font-size:.8rem; line-height:1.7; color:var(--text);
-            margin-bottom:104px; /* clear the two-row playbar + attribution */ }
+            }
+  .leaflet-bottom .leaflet-control.legend { margin-bottom:104px; /* clear playbar */ }
+  body.scheduled .leaflet-bottom .leaflet-control.legend { margin-bottom:24px; }
   .legend i { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:.45rem; vertical-align:-1px; }
   #legend-btn { display:none; position:absolute; top:64px; left:12px; z-index:950; align-items:center; gap:.35rem;
     background:rgba(22,28,38,.85); backdrop-filter:blur(14px); color:var(--text);
@@ -916,7 +931,7 @@ const PAGE = `<!doctype html>
 <div class="toolbar">
   <form id="addr-form">
     <div class="addr-wrap">
-      <input id="addr" type="search" aria-label="Enter your address" placeholder="Enter your address…" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="search">
+      <input id="addr" type="search" aria-label="Enter your address" placeholder="Enter your address…" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="search" role="combobox" aria-expanded="false" aria-controls="addr-suggest" aria-autocomplete="list">
       <button type="button" id="addr-locate" title="Use my location" aria-label="Use my location">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
       </button>
@@ -1489,6 +1504,7 @@ document.getElementById("reset-toast").onclick = () => { clearAddressForNavigati
 
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   mode = b.dataset.mode; fittedOnce = false;
+  document.body.classList.toggle("scheduled", mode === "scheduled");
   sheet.classList.remove("collapsed","expanded");
   document.getElementById("list").style.maxHeight = ""; drawerState = "peek";
   positionPlaybar();
@@ -1636,6 +1652,13 @@ function toggleMenu(id){
 }
 document.getElementById("report-btn").onclick = () => { map.closePopup(); toggleMenu("report-menu"); };
 
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  const m = document.getElementById("report-menu");
+  if (m && !m.hidden){ m.hidden = true;
+    document.getElementById("report-btn").setAttribute("aria-expanded", "false");
+    document.getElementById("report-btn").focus(); }
+});
 document.addEventListener("pointerdown", (e) => {
   if (!e.target.closest(".menu-wrap")){
     document.querySelectorAll(".menu").forEach(m => m.hidden = true);
@@ -2192,7 +2215,8 @@ document.getElementById("list").addEventListener("scroll", () => {
 }, { passive:true });
 function stopPlayback(){
   if (playTimer){ clearInterval(playTimer); playTimer = null;
-    document.getElementById("play-btn").innerHTML = PLAY_SVG; }
+    const b = document.getElementById("play-btn");
+    b.innerHTML = PLAY_SVG; b.setAttribute("aria-label", "Play timeline"); }
 }
 function stepTimeline(delta){
   stopPlayback();
@@ -2214,6 +2238,7 @@ document.getElementById("play-btn").onclick = (e) => {
   if (+range.value >= +range.max) range.value = 0;
   enterChrono(); updatePlayLabel();
   e.currentTarget.innerHTML = PAUSE_SVG;
+  e.currentTarget.setAttribute("aria-label", "Pause timeline");
   playTimer = setInterval(() => {
     if (+range.value >= +range.max){ stopPlayback(); return; }
     range.value = +range.value + 1; updatePlayLabel();
@@ -2230,10 +2255,15 @@ setInterval(() => { if (!document.hidden) tickUpdated(); }, 1000);
 load();
 loadReports();
 loadProvince().catch(()=>{});
+// Preload timeline history so the slider range is real from the start —
+// otherwise it loads as a fake 0..20 and first Prev teleports mid-timeline.
+setTimeout(() => { ensureHistory(); ensureProvHistory(); }, 1500);
 const addrInput = document.getElementById("addr");
 const addrClear = document.getElementById("addr-clear");
 const suggestBox = document.getElementById("addr-suggest");
-function hideSuggest(){ suggestBox.hidden = true; suggestBox.innerHTML = ""; }
+let suggestIdx = -1;
+function hideSuggest(){ suggestBox.hidden = true; suggestBox.innerHTML = ""; suggestIdx = -1;
+  addrInput.setAttribute("aria-expanded", "false"); addrInput.removeAttribute("aria-activedescendant"); }
 let suggestSeq = 0, suggestTimer = null;
 addrInput.addEventListener("input", () => {
   const q = addrInput.value.trim();
@@ -2260,6 +2290,8 @@ addrInput.addEventListener("input", () => {
       for (const { label, h } of rows){
         const b = document.createElement("button");
         b.type = "button"; b.setAttribute("role", "option"); b.textContent = label;
+        b.id = "addr-opt-" + suggestBox.children.length;
+        b.setAttribute("aria-selected", "false"); b.tabIndex = -1;
         b.onclick = () => {
           const parts = label.split(",").map(x => x.trim());
           const short = (/^\d+$/.test(parts[1] || "") ? parts.slice(0, 3) : parts.slice(0, 2)).join(", ");
@@ -2268,11 +2300,27 @@ addrInput.addEventListener("input", () => {
         };
         suggestBox.appendChild(b);
       }
-      suggestBox.hidden = false;
+      suggestBox.hidden = false; suggestIdx = -1;
+      addrInput.setAttribute("aria-expanded", "true");
     } catch { hideSuggest(); }
   }, 400);
 });
-addrInput.addEventListener("keydown", (e) => { if (e.key === "Escape") hideSuggest(); });
+addrInput.addEventListener("keydown", (e) => {
+  if (e.key === "Escape"){ hideSuggest(); return; }
+  const opts = [...suggestBox.querySelectorAll("button")];
+  if (suggestBox.hidden || !opts.length) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp"){
+    e.preventDefault();
+    suggestIdx = e.key === "ArrowDown"
+      ? Math.min(opts.length - 1, suggestIdx + 1)
+      : Math.max(0, suggestIdx - 1);
+    opts.forEach((o, i) => { o.setAttribute("aria-selected", String(i === suggestIdx));
+      o.style.background = i === suggestIdx ? "rgba(96,165,250,.16)" : ""; });
+    addrInput.setAttribute("aria-activedescendant", opts[suggestIdx].id);
+  } else if (e.key === "Enter" && suggestIdx >= 0){
+    e.preventDefault(); opts[suggestIdx].click();
+  }
+});
 addrInput.addEventListener("blur", () => setTimeout(hideSuggest, 150));
 addrClear.onclick = () => {
   addrInput.value = ""; addrClear.hidden = true; hideSuggest();
