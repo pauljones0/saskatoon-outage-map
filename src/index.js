@@ -499,7 +499,12 @@ async function load(){
 function fitToOutages(){
   const bounds = [];
   for (const s of shapes.values()) if (s.getBounds) bounds.push(s.getBounds());
-  if (bounds.length) map.fitBounds(bounds.reduce((a,b)=>a.extend(b)).pad(0.08), { maxZoom: 15 });
+  if (!bounds.length) return;
+  const b = bounds.reduce((a,x)=>a.extend(x));
+  const mobile = window.innerWidth <= 760;
+  map.fitBounds(b, { maxZoom: 15,
+    paddingTopLeft: [24, 24],
+    paddingBottomRight: mobile ? [24, Math.round(window.innerHeight * 0.30)] : [24, 24] });
 }
 document.getElementById("fit").onclick = fitToOutages;
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
@@ -580,7 +585,7 @@ async function loadReports(){
     const r = await fetch("/outages/reports"); const d = await r.json();
     lastReports = d.reports; if (heatOn) renderHeat();
     reportLayer.clearLayers();
-    for (const rep of d.reports){
+    for (const rep of [...d.reports].sort((a,b)=>a.ts-b.ts)){
       const ageH = (Date.now() - rep.ts) / 3600000;
       const opacity = Math.max(0.15, 1 - ageH / 6);
       const color = rep.kind === "back" ? "#4ade80" : rep.kind === "light" ? "#fbbf24" : "#f87171";
