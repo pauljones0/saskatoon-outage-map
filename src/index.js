@@ -604,15 +604,21 @@ async function loadProvince(){
   const r = await fetch("/outages/province"); const d = await r.json();
   provinceLayer.clearLayers();
   const bounds = [];
-  for (const o of d.outages) for (const poly of o.polygons){
-    L.polygon(poly, { color:"#f87171", weight:1.5, fillColor:"#f87171", fillOpacity:.25 })
+  let active = 0;
+  for (const o of d.outages){
+    if (/restored/i.test(o.latest)) continue;
+    active++;
+    const planned = /planned/i.test(o.planned);
+    for (const poly of o.polygons){
+    L.polygon(poly, { color: planned ? "#60a5fa" : "#f87171", weight:1.5, fillColor: planned ? "#60a5fa" : "#f87171", fillOpacity:.25 })
       .bindPopup("<b>" + esc(o.region) + "</b><br>" + esc(o.latest) + "<br><i>SaskPower, updated " + esc(o.updated) + "</i>")
       .addTo(provinceLayer);
     bounds.push(...poly);
+    }
   }
   provinceLayer.addTo(map);
   if (bounds.length) map.flyToBounds(bounds, { padding:[20,20] });
-  showToast(d.outages.length + " SaskPower areas out across Saskatchewan");
+  showToast(active + " SaskPower areas out across Saskatchewan");
 }
 async function load(){
   const res = await fetch("/outages/api?mode=" + mode);
