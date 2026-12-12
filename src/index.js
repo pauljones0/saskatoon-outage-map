@@ -899,6 +899,7 @@ handle.addEventListener("pointermove", (e) => {
   const list = document.getElementById("list");
   list.style.maxHeight = Math.max(0, Math.min(window.innerHeight-300, drag.startH+dy)) + "px";
 });
+handle.addEventListener("pointercancel", () => { dragging = false; list.style.maxHeight = ""; });
 handle.addEventListener("pointerup", () => {
   if (!drag) return;
   const list = document.getElementById("list");
