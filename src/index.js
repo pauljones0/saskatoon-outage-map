@@ -1179,6 +1179,14 @@ async function loadInner(){
   updateHeaderCounts();
   const stillOut = data.totals.customersStillOut;
   window._fetchedAt = Date.parse(data.fetchedAt); tickUpdated();
+  // Unchanged data (most 60s polls): skip full polygon/card rebuild —
+  // the main-thread cost on dumb devices. Header/verdict still refresh.
+  const sig = mode + "|" + chronoActive + "|" + JSON.stringify(data.cases);
+  if (sig === window._renderSig && shapes.size){
+    if (checkedPoint && !chronoActive) showVerdict(checkedPoint.lat, checkedPoint.lng, checkedLabel || null);
+    return;
+  }
+  window._renderSig = sig;
 
   const changedAt = (c) => {
     const rt = c.curCust === 0 && c.restoreTime ? parseCityTime(c.restoreTime).getTime() : 0;
