@@ -149,8 +149,8 @@ async function ipHash(request) {
 async function submitReport(request, env) {
   let body;
   try { body = await request.json(); } catch { return json({ error: "bad json" }, 400); }
-  const lat = Math.round(+body.lat * 10000) / 10000;
-  const lng = Math.round(+body.lng * 10000) / 10000;
+  const lat = Math.round(+body.lat * 1000) / 1000;
+  const lng = Math.round(+body.lng * 1000) / 1000;
   const kind = ["out", "back", "light"].includes(body.kind) ? body.kind : null;
   if (!kind || !Number.isFinite(lat) || !Number.isFinite(lng) ||
       lat < 52.0 || lat > 52.3 || lng < -106.9 || lng > -106.4)
