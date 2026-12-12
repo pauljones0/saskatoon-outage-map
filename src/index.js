@@ -336,7 +336,20 @@ const PAGE = `<!doctype html>
 <style>
   :root { color-scheme: dark; --bg:#0c0f14; --panel:#12161e; --line:#232b38; --text:#e8ecf2; --dim:#8d99ab; }
   * { box-sizing:border-box; }
-  html,body { height:100dvh; overflow:hidden; }
+  html,body { height:100dvh; overflow:hidden; overscroll-behavior:none; }
+  #verdict { grid-column:1/-1; grid-row:3; font-size:.92rem; color:var(--text); }
+  .head-right { grid-row:1; grid-column:3; }
+  #verdict:empty { display:none; }
+  #pull-ind { position:fixed; left:50%; top:8px; transform:translateX(-50%) translateY(-48px); z-index:1300;
+    background:rgba(22,28,38,.92); border:1px solid rgba(255,255,255,.16); border-radius:999px;
+    padding:.45rem 1rem; font-weight:600; transition:transform .18s ease; pointer-events:none; }
+  #pull-ind.show { transform:translateX(-50%) translateY(0); }
+  @media (max-width:380px){
+    .seg { max-width:calc(100vw - 76px); overflow-x:auto; scrollbar-width:none; }
+    .seg::-webkit-scrollbar { display:none; }
+    .seg button { padding:.3rem .55rem; white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
+    .menu { top:236px !important; }
+  }
   body { margin:0; font:15px/1.45 system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); display:flex; flex-direction:column; }
   header { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem 1.4rem; padding:.65rem 1rem;
            background:var(--panel); border-bottom:1px solid var(--line); }
@@ -398,10 +411,10 @@ const PAGE = `<!doctype html>
   :focus-visible { outline:2px solid #60a5fa; outline-offset:2px; }
   .logo { width:30px; height:30px; vertical-align:-8px; margin-right:.35rem; }
   header { display:grid; grid-template-columns:auto 1fr auto; align-items:center; column-gap:.6rem; } .stats{grid-column:1/-1;}
-  header h1 { white-space:nowrap; }
+  header h1 { white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
   .head-right { margin-left:auto; display:flex; align-items:center; gap:.55rem; white-space:nowrap; height:28px; } .head-right > * { display:flex; align-items:center; height:28px; }
   #feedback-btn { border:none; background:transparent; font-size:1.15rem; padding:.2rem; }
-  .stat { white-space:nowrap; }
+  .stat { white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
   .stats { display:flex; gap:clamp(.6rem,3vw,1.1rem); align-items:baseline; font-size:clamp(.72rem,2.6vw,.95rem); }
   @media (max-width:760px){
     header { flex-wrap:wrap; }
@@ -421,7 +434,7 @@ const PAGE = `<!doctype html>
   #toast { position:fixed; left:50%; bottom:calc(30dvh + 16px); transform:translateX(-50%) translateY(20px);
     background:rgba(22,28,38,.92); backdrop-filter:blur(14px); color:var(--text); z-index:1200;
     border:1px solid rgba(255,255,255,.14); border-radius:999px; padding:.6rem 1.2rem; font-weight:600;
-    opacity:0; pointer-events:none; transition:all .3s ease; white-space:nowrap; }
+    opacity:0; pointer-events:none; transition:all .3s ease; white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
   #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
   #playbar { position:absolute; z-index:950; left:12px; right:12px; bottom:calc(30dvh + 14px); z-index:900;
     display:flex; align-items:center; gap:.6rem; background:rgba(22,28,38,.85); backdrop-filter:blur(14px);
@@ -429,7 +442,7 @@ const PAGE = `<!doctype html>
   #playbar[hidden] { display:none; }
   #play-btn { border:none; background:transparent; color:var(--text); font-size:1rem; min-height:0; }
   #play-range { flex:1; accent-color:#f87171; }
-  #play-label { font-size:.78rem; color:var(--dim); white-space:nowrap; }
+  #play-label { font-size:.78rem; color:var(--dim); white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
   @media (min-width:761px){ #playbar { left:372px; bottom:18px; } }
   .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:.5rem; }
   .leaflet-top.leaflet-right { z-index:500; }
@@ -501,6 +514,7 @@ const PAGE = `<!doctype html>
     <div class="stat hot"><b id="s-still">–</b> <span>still out</span></div>
     <div class="stat"><b id="s-affected">–</b> <span>affected</span></div>
   </div>
+  <div id="verdict" role="status"></div>
   <div class="head-right"><span id="updated"></span><a href="https://github.com/pauljones0/saskatoon-outage-map" target="_blank" rel="noopener" title="Source code on GitHub" aria-label="Source code on GitHub" style="display:flex"><svg width="20" height="20" viewBox="0 0 16 16" fill="#e6edf3" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a><button id="feedback-btn" type="button" title="Suggest an improvement" aria-label="Suggest an improvement"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#e6edf3" stroke-width="2" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8z"/></svg></button><button id="auto" type="button" aria-pressed="true" title="Auto-update on — tap to pause" aria-label="Auto-update on, tap to pause"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true" style="display:block;margin:auto"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
 </header>
 <div class="toolbar">
@@ -638,12 +652,17 @@ async function loadInner(){
   document.getElementById("s-outages").textContent = data.totals.outages;
   document.getElementById("s-still").textContent = data.totals.customersStillOut.toLocaleString();
   document.getElementById("s-affected").textContent = data.totals.customersAffected.toLocaleString();
+  const stillOut = data.totals.customersStillOut;
+  document.getElementById("verdict").textContent = stillOut > 0
+    ? stillOut.toLocaleString() + " homes in Saskatoon are without power right now. Check your address below to see if yours is one of them."
+    : "No homes in Saskatoon are reported without power right now. If yours is out, check your breaker, then report it below.";
   window._fetchedAt = Date.parse(data.fetchedAt); tickUpdated();
 
   const cases = [...data.cases].sort((a,b)=>
     (isOut(b)-isOut(a)) || b.curCust-a.curCust || b.initCust-a.initCust);
   layer.clearLayers(); shapes.clear();
   const list = document.getElementById("list");
+  const savedScroll = list.scrollTop;
   list.innerHTML = cases.length ? "" : '<div class="empty">No outages right now. 🎉</div>';
   let lastGroup = null;
 
@@ -662,7 +681,15 @@ async function loadInner(){
         fillOpacity: out?0.32:0.10, opacity: out?0.95:0.55 });
     else if (Number.isFinite(c.lat) && Number.isFinite(c.lng))
       shape = L.circleMarker([c.lat,c.lng], { radius:9, color, weight:2, fillColor:color, fillOpacity:0.5 });
-    if (shape){ shape.bindPopup(popup).addTo(layer); shapes.set(c.serial, shape); }
+    if (shape){ shape.bindPopup(popup).addTo(layer); shapes.set(c.serial, shape);
+      shape.on("popupopen", () => {
+        document.querySelectorAll(".card").forEach(el => {
+          const on = el.dataset.serial === c.serial;
+          el.classList.toggle("active", on);
+          if (on) el.scrollIntoView({ block:"nearest" });
+        });
+      });
+    }
 
     const card = document.createElement("article");
     card.className = "card"; card.dataset.serial = c.serial; card.style.borderLeftColor = color; if (!out && c.status !== "scheduled" && c.status !== "planned") card.style.opacity = "0.55";
@@ -682,8 +709,10 @@ async function loadInner(){
       const s = shapes.get(c.serial);
       if (s){ if (s.getBounds) map.fitBounds(s.getBounds().pad(0.25), { maxZoom: 16 }); else map.setView(s.getLatLng(),15); s.openPopup(); }
     };
+    card.onclick = activate;
     list.appendChild(card);
   }
+  list.scrollTop = savedScroll;
   if (!fittedOnce && cases.length){ fittedOnce = true; fitToOutages(); }
   if (heatOn) renderHeat();
   buildTimeline();
@@ -729,7 +758,8 @@ document.getElementById("addr-form").onsubmit = async (e) => {
     const lat = +hits[0].lat, lng = +hits[0].lon;
     checkedPoint = { lat, lng }; document.getElementById("report-btn").hidden = false;
     document.getElementById("report-note").textContent = "Reporting for: " + q;
-    L.marker([lat,lng]).addTo(map).bindPopup(esc(hits[0].display_name)).openPopup();
+    if (window._meMarker) map.removeLayer(window._meMarker);
+    window._meMarker = L.marker([lat,lng]).addTo(map).bindPopup(esc(hits[0].display_name)).openPopup();
     map.setView([lat,lng], 15);
     const inside = (lastCases||[]).filter(c => c.polygon.length>=3 && pointInPolygon(lat,lng,c.polygon));
     out.innerHTML = inside.length
@@ -809,8 +839,10 @@ function toggleMenu(id){
 document.getElementById("report-btn").onclick = () => toggleMenu("report-menu");
 
 document.addEventListener("pointerdown", (e) => {
-  if (!e.target.closest(".menu-wrap"))
+  if (!e.target.closest(".menu-wrap")){
     document.querySelectorAll(".menu").forEach(m => m.hidden = true);
+    document.getElementById("report-btn").setAttribute("aria-expanded", "false");
+  }
 });
 async function sendReport(kind, lat, lng){
   const out = document.getElementById("addr-result");
@@ -881,7 +913,16 @@ handle.addEventListener("pointerup", () => {
   } else if (h < 70) sheet.classList.add("collapsed");
   else if (h > window.innerHeight*0.45) sheet.classList.add("expanded");
   drag = null;
+  positionPlaybar();
 });
+function positionPlaybar(){
+  const bar = document.getElementById("playbar");
+  if (window.innerWidth > 760){ bar.style.bottom = ""; return; }
+  // Sit just above the drawer whatever height it is: never buried under an
+  // expanded sheet, never floating mid-map when collapsed.
+  bar.style.bottom = (sheet.getBoundingClientRect().height + 12) + "px";
+}
+window.addEventListener("resize", positionPlaybar);
 function showToast(msg){
   let t = document.getElementById("toast");
   if (!t){ t = document.createElement("div"); t.id = "toast"; document.body.appendChild(t); }
@@ -890,27 +931,66 @@ function showToast(msg){
 }
 let timeline = [], playTimer = null;
 function buildTimeline(){
+  const range = document.getElementById("play-range");
+  const prevValue = +range.value, prevMax = +range.max;
+  const wasAtEnd = prevMax === 0 || prevValue >= prevMax;
   timeline = [];
   for (const c of (lastCases||[])){
-    const t = typeof parseCityTime==='function' ? parseCityTime(c.outTime) : Date.parse(c.outTime);
+    // parseCityTime returns a Date; Number.isFinite(Date) is always false,
+    // which kept the timeline empty and the playbar permanently hidden.
+    const t = parseCityTime(c.outTime).getTime();
     if (Number.isFinite(t)) timeline.push({ t, c, kind:"out" });
+    // Chronological changes matter: a case that went bad -> good shows its
+    // restoration too (and a later re-outage arrives as a new out event).
+    if (c.curCust === 0 && c.restoreTime){
+      const rt = parseCityTime(c.restoreTime).getTime();
+      if (Number.isFinite(rt) && rt > t && rt <= Date.now())
+        timeline.push({ t: rt, c, kind:"restored" });
+    }
   }
   timeline.sort((a,b)=>a.t-b.t);
   const bar = document.getElementById("playbar");
   bar.hidden = timeline.length < 2;
-  const range = document.getElementById("play-range");
-  range.max = Math.max(0, timeline.length-1); range.value = range.max;
+  range.max = Math.max(0, timeline.length-1);
+  // A 60s refresh must not teleport the playhead: keep position unless the
+  // user was parked at the live end (or playback is running).
+  range.value = (wasAtEnd && !playTimer) ? range.max : Math.min(prevValue, +range.max);
   updatePlayLabel();
+  positionPlaybar();
 }
 function updatePlayLabel(moveCam){
   const i = +document.getElementById("play-range").value;
   const ev = timeline[i];
   document.getElementById("play-label").textContent = ev
-    ? new Date(ev.t).toLocaleTimeString("en-CA",{hour:"numeric",minute:"2-digit"}) : "";
+    ? new Date(ev.t).toLocaleTimeString("en-CA",{hour:"numeric",minute:"2-digit"}) +
+      (ev.kind === "restored" ? " · restored" : " · " + ev.c.curCust.toLocaleString() + " out")
+    : "";
   document.querySelectorAll(".card").forEach(el=>el.classList.toggle("active", ev && el.dataset.serial===ev.c.serial));
   if (ev && moveCam){ const sh = shapes.get(ev.c.serial); if (sh && sh.getBounds) map.flyToBounds(sh.getBounds(), {padding:[30,30]}); }
 }
-document.getElementById("play-range").addEventListener("input", () => updatePlayLabel(true));
+// Scrubbing updates label/highlight per pixel; the camera moves once, on release.
+document.getElementById("play-range").addEventListener("input", () => updatePlayLabel(false));
+document.getElementById("play-range").addEventListener("change", () => updatePlayLabel(true));
+// Scrolling the drawer highlights the polygon for the card at the top:
+// swipe through the list, swipe through the outages in time order.
+let listScrollRaf = null;
+document.getElementById("list").addEventListener("scroll", () => {
+  if (listScrollRaf) return;
+  listScrollRaf = requestAnimationFrame(() => {
+    listScrollRaf = null;
+    const list = document.getElementById("list");
+    const top = list.getBoundingClientRect().top;
+    let best = null, bestDist = Infinity;
+    document.querySelectorAll(".card").forEach(el => {
+      const d = Math.abs(el.getBoundingClientRect().top - top);
+      if (d < bestDist){ bestDist = d; best = el; }
+    });
+    if (!best) return;
+    document.querySelectorAll(".card").forEach(el => el.classList.toggle("active", el === best));
+    for (const [serial, sh] of shapes)
+      if (sh.setStyle) sh.setStyle({ weight: serial === best.dataset.serial ? 5 : 2.5 });
+  });
+}, { passive:true });
 document.getElementById("play-btn").onclick = (e) => {
   if (playTimer){ clearInterval(playTimer); playTimer = null; e.currentTarget.textContent = "▶"; return; }
   e.currentTarget.textContent = "⏸";
@@ -941,9 +1021,11 @@ document.getElementById("addr-locate").onclick = () => {
     if (window._meMarker) map.removeLayer(window._meMarker); window._meMarker = L.circleMarker([lat,lng], { radius:8, color:"#60a5fa", fillColor:"#60a5fa", fillOpacity:.9 }).addTo(map);
     const inside = (lastCases||[]).filter(c => c.curCust > 0 && c.polygon.length >= 3 && pointInPolygon(lat,lng,c.polygon));
     const spInside = provinceData ? provinceData.outages.filter(o => !/restored/i.test(o.latest) && o.polygons.some(p => pointInPolygon(lat,lng,p))) : [];
-    showToast(inside.length ? "⚠️ Power out near you — " + inside[0].curCust.toLocaleString() + " homes"
+    const verdict = inside.length ? "⚠️ Power out near you — " + inside[0].curCust.toLocaleString() + " homes still out in your area."
       : spInside.length ? "⚠️ SaskPower outage area: " + spInside[0].region
-      : "✅ Power looks fine here"); out.hidden = true;
+      : "✅ Power looks fine here — you are not inside any reported outage area. If your power is out, check your breaker, then tap Report.";
+    showToast(verdict);
+    out.hidden = false; out.textContent = verdict;
     document.getElementById("report-note").textContent = "Reporting for: your location";
   }, () => { out.textContent = "Location permission denied — enter your address instead."; },
   { enableHighAccuracy:true, timeout:10000 });
@@ -952,6 +1034,10 @@ map.on("contextmenu", async (e) => {
   const { lat, lng } = e.latlng;
   checkedPoint = { lat, lng }; document.getElementById("report-btn").hidden = false;
   document.getElementById("report-note").textContent = "Reporting for: dropped pin";
+  // A dropped pin must be visible, and re-dropping replaces it (no leak).
+  if (window._meMarker) map.removeLayer(window._meMarker);
+  window._meMarker = L.marker([lat,lng]).addTo(map)
+    .bindPopup("📍 Pin dropped — tap Report for this spot").openPopup();
   showToast("📍 Pin dropped — tap Report for this spot");
   try {
     const r = await fetch("https://nominatim.openstreetmap.org/reverse?format=json&lat=" + lat + "&lon=" + lng);
@@ -959,14 +1045,33 @@ map.on("contextmenu", async (e) => {
     if (d.display_name) document.getElementById("addr").value = d.display_name.split(",").slice(0,2).join(",");
   } catch {}
 });
-document.getElementById("logo-title").onclick = () => location.reload();
-// pull-to-refresh on the map
+let suppressLogoClick = false;
+document.getElementById("logo-title").onclick = () => { if (!suppressLogoClick) location.reload(); };
+// Pull-to-refresh from the header only (never the map, so panning south is
+// safe), with a visible indicator; overscroll-behavior:none stops the
+// browser's own pull-reload from racing it.
 let pullY = null;
+const pullInd = document.createElement("div");
+pullInd.id = "pull-ind"; pullInd.textContent = "↓ Release to refresh";
+document.body.appendChild(pullInd);
 document.querySelector("header").addEventListener("touchstart", (e) => { pullY = e.touches[0].clientY; }, {passive:true});
 document.querySelector("header").addEventListener("touchmove", (e) => {
-  if (pullY !== null && e.touches[0].clientY - pullY > 90){ pullY = null; load(); loadReports(); }
+  if (pullY === null) return;
+  const dy = e.touches[0].clientY - pullY;
+  pullInd.classList.toggle("show", dy > 40);
+  pullInd.textContent = dy > 90 ? "↻ Release to refresh" : "↓ Pull to refresh";
 }, {passive:true});
-document.querySelector("header").addEventListener("touchend", () => pullY = null);
+document.querySelector("header").addEventListener("touchend", (e) => {
+  const dy = pullY === null ? 0 : e.changedTouches[0].clientY - pullY;
+  pullY = null;
+  pullInd.classList.remove("show");
+  if (dy > 90){
+    suppressLogoClick = true;
+    setTimeout(() => suppressLogoClick = false, 400);
+    load(); loadReports();
+    showToast("↻ Refreshed");
+  }
+});
 setTimeout(() => { map.invalidateSize(); }, 300);
 window.addEventListener("resize", () => map.invalidateSize());
 window.addEventListener("orientationchange", () => setTimeout(() => map.invalidateSize(), 300));
