@@ -399,7 +399,7 @@ const PAGE = `<!doctype html>
 <meta property="og:type" content="website">
 <meta property="og:title" content="Saskatchewan Outages — is your power out?">
 <meta property="og:description" content="Check your address, see who is still out, and report power on or off. A clearer map of the City of Saskatoon's outage data.">
-<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://example.com/outages/og.jpg">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://pauljones0.uk/outages/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Saskatchewan Outages — is your power out?">
 <meta name="twitter:description" content="Check your address, see who is still out, and report power on or off.">
@@ -816,7 +816,7 @@ async function loadInner(){
     const ot = parseCityTime(c.outTime).getTime() || 0;
     return Math.max(rt || 0, ot);
   };
-  const shown = mode === "current" ? data.cases.filter(c => c.curCust > 0) : data.cases;
+  const shown = mode === "current" && !chronoActive ? data.cases.filter(c => c.curCust > 0) : data.cases;
   const cases = [...shown].sort((a,b)=> changedAt(b)-changedAt(a) || b.curCust-a.curCust);
   layer.clearLayers(); shapes.clear();
   const list = document.getElementById("list");
@@ -855,7 +855,7 @@ async function loadInner(){
         document.querySelectorAll(".card").forEach(el => {
           const on = el.dataset.serial === c.serial;
           el.classList.toggle("active", on);
-          if (on) el.scrollIntoView({ block:"nearest" });
+          if (on) scrollCardIntoList(el);
         });
       });
     }
@@ -1182,7 +1182,9 @@ function renderChrono(){
 }
 function enterChrono(){
   if (mode !== "current") return;
+  const was = chronoActive;
   chronoActive = true;
+  if (!was) load(); // drawer gains restored cards so every event can scroll
   if (map.hasLayer(layer)) map.removeLayer(layer);
   if (map.hasLayer(provinceLayer)) map.removeLayer(provinceLayer);
   if (typeof reportLayer !== "undefined" && map.hasLayer(reportLayer)) map.removeLayer(reportLayer);
@@ -1191,12 +1193,39 @@ function enterChrono(){
   renderChrono();
 }
 function exitChrono(){
+  const was = chronoActive;
   chronoActive = false;
+  lastChronoSerial = null;
+  if (was) load(); // drawer back to still-out only
   chronoLayer.clearLayers();
   if (map.hasLayer(chronoLayer)) map.removeLayer(chronoLayer);
   if (!map.hasLayer(layer)) layer.addTo(map);
   if (provinceData && !map.hasLayer(provinceLayer)) provinceLayer.addTo(map);
   if (typeof reportLayer !== "undefined" && !map.hasLayer(reportLayer)) reportLayer.addTo(map);
+}
+// Drawer follows the playhead: smooth-scroll the list (never the page) to
+// the card for the event at the playhead, unless the user just scrolled
+// the drawer by hand (then highlight only, for a few seconds).
+let lastChronoSerial = null, lastManualListScroll = 0, autoScrollUntil = 0;
+function scrollCardIntoList(card){
+  const list = document.getElementById("list");
+  const lr = list.getBoundingClientRect(), cr = card.getBoundingClientRect();
+  const target = list.scrollTop + (cr.top - lr.top) - 8;
+  if (Math.abs(target - list.scrollTop) < 4) return;
+  autoScrollUntil = Date.now() + 700;
+  list.scrollTo({ top: Math.max(0, target), behavior: "smooth" });
+}
+function followPlayheadCard(ev){
+  if (!chronoActive || !ev){ lastChronoSerial = null; return; }
+  const card = document.querySelector('.card[data-serial="' + ev.c.serial + '"]');
+  if (!card) return; // drawer still rebuilding; retry on next label update
+  if (ev.c.serial === lastChronoSerial){
+    const lr = document.getElementById("list").getBoundingClientRect(), cr = card.getBoundingClientRect();
+    if (cr.top >= lr.top - 4 && cr.bottom <= lr.bottom + 4) return; // already in view
+  }
+  lastChronoSerial = ev.c.serial;
+  if (Date.now() - lastManualListScroll < 2500) return;
+  scrollCardIntoList(card);
 }
 function updatePlayLabel(){
   const range = document.getElementById("play-range");
@@ -1208,6 +1237,7 @@ function updatePlayLabel(){
     : "";
   document.querySelectorAll(".card").forEach(el =>
     el.classList.toggle("active", chronoActive && !!ev && el.dataset.serial === ev.c.serial));
+  followPlayheadCard(ev);
   document.getElementById("play-prev").disabled = i <= 0;
   document.getElementById("play-next").disabled = i >= +range.max;
   // Back-to-live shows whenever the chronological view is on screen, even at
@@ -1221,7 +1251,11 @@ document.getElementById("play-range").addEventListener("change", () => { enterCh
 // Scrolling the drawer highlights the polygon for the card at the top:
 // swipe through the list, swipe through the outages in time order.
 let listScrollRaf = null;
+for (const evName of ["touchstart","wheel","pointerdown"])
+  document.getElementById("list").addEventListener(evName,
+    () => { lastManualListScroll = Date.now(); autoScrollUntil = 0; }, { passive:true });
 document.getElementById("list").addEventListener("scroll", () => {
+  if (Date.now() < autoScrollUntil) return; // our own playhead-follow scroll
   if (listScrollRaf) return;
   listScrollRaf = requestAnimationFrame(() => {
     listScrollRaf = null;
