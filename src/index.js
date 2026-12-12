@@ -278,7 +278,8 @@ const PAGE = `<!doctype html>
 <style>
   :root { color-scheme: dark; --bg:#0c0f14; --panel:#12161e; --line:#232b38; --text:#e8ecf2; --dim:#8d99ab; }
   * { box-sizing:border-box; }
-  body { margin:0; font:15px/1.45 system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); }
+  html,body { height:100dvh; overflow:hidden; }
+  body { margin:0; font:15px/1.45 system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); display:flex; flex-direction:column; }
   header { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem 1.4rem; padding:.65rem 1rem;
            background:var(--panel); border-bottom:1px solid var(--line); }
   header h1 { font-size:1.1rem; margin:0; letter-spacing:.01em; }
@@ -343,14 +344,14 @@ const PAGE = `<!doctype html>
   .stats { display:flex; gap:clamp(.6rem,3vw,1.1rem); align-items:baseline; font-size:clamp(.72rem,2.6vw,.95rem); }
   @media (max-width:760px){
     header { flex-wrap:wrap; }
-    header h1 { order:1; font-size:1.05rem; } .head-right { order:2; }
+    header h1 { order:1; font-size:clamp(.95rem,4.5vw,1.15rem); } .logo{width:24px;height:24px;vertical-align:-6px;} .head-right { order:2; }
     #updated { font-size:.72rem; }
     .stats { order:3; flex-basis:100%; gap:.9rem; }
     .stat { font-size:.8rem; } .stat b { font-size:1rem; }
   }
   dialog form { display:block; }
   dialog .dialog-actions button { min-height:44px; padding:.55rem 1.1rem; }
-  #auto { border:none; background:transparent; color:#4ade80; font-size:1.15rem; padding:.2rem .4rem;
+  #auto { border:none; background:transparent; color:#4ade80; font-size:1.15rem; padding:0; width:28px; height:28px; line-height:28px; text-align:center; transform-origin:50% 50%;
           animation:spin 4s linear infinite; text-shadow:0 0 8px rgba(74,222,128,.8); }
   #auto[aria-pressed="false"] { color:#8b98a9; animation:none; text-shadow:none; }
   @keyframes spin { to { transform:rotate(360deg); } }
@@ -360,7 +361,7 @@ const PAGE = `<!doctype html>
   .leaflet-top.leaflet-right { z-index:500; }
   #addr-result { width:100%; font-size:.88rem; color:var(--dim); }
   #addr-result b { color:var(--text); }
-  main { display:grid; grid-template-columns:360px 1fr; height:calc(100dvh - 132px); }
+  main { display:grid; grid-template-columns:360px 1fr; flex:1; min-height:0; }
   #list { overflow-y:auto; border-right:1px solid var(--line); }
   #map { height:100%; background:var(--bg); }
   .group { padding:.55rem 1rem .3rem; font-size:.74rem; font-weight:700; letter-spacing:.07em;
@@ -374,7 +375,7 @@ const PAGE = `<!doctype html>
   .meta { color:#a7b3c4; font-size:.86rem; }
   .meta b { color:var(--text); }
   .empty { padding:2.5rem 1rem; color:var(--dim); text-align:center; }
-  footer { padding:.4rem 1rem; color:#66738a; font-size:.78rem; background:var(--panel); }
+  footer { position:fixed; left:8px; bottom:6px; z-index:400; pointer-events:none; opacity:.45; color:#aab6c6; font-size:.65rem; max-width:70vw; } footer a { pointer-events:auto; color:#aab6c6; }
   footer a { color:#93a1b3; }
   .legend { background:rgba(18,22,30,.92); border:1px solid var(--line); border-radius:10px;
             padding:.55rem .8rem; font-size:.8rem; line-height:1.7; color:var(--text); }
@@ -388,10 +389,10 @@ const PAGE = `<!doctype html>
     .toolbar { padding:.5rem .8rem; }
     .toolbar form { flex:1 1 100%; min-width:0; } .toolbar form button { flex:0 0 auto; }
     .toolbar button { padding:.4rem .85rem; font-size:.92rem; }
-    main { height:calc(100dvh - 168px) !important; }
+    
     .menu { position:fixed; left:12px; right:12px; top:178px; min-width:0; }
     .menu button { padding:.7rem .9rem; font-size:1rem; }
-    main { display:block; position:relative; height:calc(100dvh - 128px); }
+    main { display:block; position:relative; flex:1; min-height:0; }
     #map { position:absolute; inset:0; height:100%; }
     #list { position:absolute; left:0; right:0; bottom:0; max-height:30dvh; overflow-y:auto;
             background:var(--bg); border-top:2px solid var(--line); border-radius:16px 16px 0 0;
