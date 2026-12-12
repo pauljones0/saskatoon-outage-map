@@ -170,6 +170,30 @@ async function submitReport(request, env) {
     JSON.stringify({ lat, lng, kind, ts: now }), { expirationTtl: 21600 });
   return json({ ok: true });
 }
+async function province() {
+  const [jr, kr] = await Promise.all([
+    fetch("https://www.saskpower.com/api/sitecore/Content/GetOutageJsonFile", { headers: { "User-Agent": "Mozilla/5.0" } }),
+    fetch("https://www.saskpower.com/api/sitecore/Content/GetOutageKmlFile", { headers: { "User-Agent": "Mozilla/5.0" } }),
+  ]);
+  const j = await jr.json();
+  const kml = await kr.text();
+  const polys = {};
+  for (const m of kml.matchAll(/<Placemark>([\s\S]*?)<\/Placemark>/g)) {
+    const name = (m[1].match(/<name>([^<]*)<\/name>/) || [])[1] || "";
+    const coords = (m[1].match(/<coordinates>([\s\S]*?)<\/coordinates>/) || [])[1] || "";
+    const pts = coords.trim().split(/\s+/).map(p => { const [lng, lat] = p.split(",").map(Number); return [lat, lng]; })
+      .filter(p => Number.isFinite(p[0]));
+    if (pts.length >= 3) (polys[name] = polys[name] || []).push(pts.filter((_, i) => i % 3 === 0));
+  }
+  const outages = (j.Outages || []).map(o => ({
+    id: o.OutageId, region: o.Region, planned: o.Planned,
+    latest: o.Alerts && o.Alerts[0] ? o.Alerts[0].Message.trim() : "",
+    updated: o.Alerts && o.Alerts[0] ? o.Alerts[0].CreateDate : "",
+    polygons: polys[o.Region] || [],
+  }));
+  return new Response(JSON.stringify({ outages, fetchedAt: new Date().toISOString() }),
+    { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=300" } });
+}
 async function listReports(env) {
   const list = await env.REPORTS.list({ prefix: "report:", limit: 500 });
   const reports = [];
@@ -262,6 +286,7 @@ export default {
     if (url.pathname === "/outages/feedback" && request.method === "POST") return submitFeedback(request, env);
     if (url.pathname === "/outages/history") return history(env, url.searchParams.get("serial") || "");
     if (url.pathname === "/outages/stats") return stats(env);
+    if (url.pathname === "/outages/province") return province();
     if (url.pathname === "/outages/parcels") {
       return parcels(url.searchParams.get("mode") || "current", url.searchParams.get("serial") || "");
     }
@@ -485,7 +510,7 @@ const PAGE = `<!doctype html>
   <div class="seg" role="group" aria-label="Which outages to show">
     <button data-mode="current" aria-pressed="true">Current</button>
     <button data-mode="scheduled" aria-pressed="false">Scheduled</button>
-    <button data-mode="last24" aria-pressed="false">24h</button>
+    <button data-mode="last24" aria-pressed="false">24h</button><button data-mode="province" aria-pressed="false">Province</button>
   </div>
   <div class="menu-wrap">
     <button id="report-btn" type="button" class="primary" hidden aria-haspopup="menu" aria-expanded="false">⚡ Report</button>
@@ -574,6 +599,21 @@ function pointInPolygon(lat, lng, poly){
   return inside;
 }
 
+let provinceLayer = L.layerGroup();
+async function loadProvince(){
+  const r = await fetch("/outages/province"); const d = await r.json();
+  provinceLayer.clearLayers();
+  const bounds = [];
+  for (const o of d.outages) for (const poly of o.polygons){
+    L.polygon(poly, { color:"#f87171", weight:1.5, fillColor:"#f87171", fillOpacity:.25 })
+      .bindPopup("<b>" + esc(o.region) + "</b><br>" + esc(o.latest) + "<br><i>SaskPower, updated " + esc(o.updated) + "</i>")
+      .addTo(provinceLayer);
+    bounds.push(...poly);
+  }
+  provinceLayer.addTo(map);
+  if (bounds.length) map.flyToBounds(bounds, { padding:[20,20] });
+  showToast(d.outages.length + " SaskPower areas out across Saskatchewan");
+}
 async function load(){
   const res = await fetch("/outages/api?mode=" + mode);
   const data = await res.json();
@@ -656,7 +696,7 @@ document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   mode = b.dataset.mode; fittedOnce = false;
   document.getElementById("addr-result").hidden = true;
   document.querySelectorAll("[data-mode]").forEach(x=>x.setAttribute("aria-pressed", x===b));
-  load();
+  if (mode === "province") loadProvince(); else { map.removeLayer(provinceLayer); load(); }
 });
 document.getElementById("addr-form").onsubmit = async (e) => {
   e.preventDefault();
@@ -902,11 +942,11 @@ map.on("contextmenu", async (e) => {
 document.getElementById("logo-title").onclick = () => location.reload();
 // pull-to-refresh on the map
 let pullY = null;
-document.body.addEventListener("touchstart", (e) => { pullY = e.touches[0].clientY; }, {passive:true});
-document.body.addEventListener("touchmove", (e) => {
+document.querySelector("header").addEventListener("touchstart", (e) => { pullY = e.touches[0].clientY; }, {passive:true});
+document.querySelector("header").addEventListener("touchmove", (e) => {
   if (pullY !== null && e.touches[0].clientY - pullY > 90){ pullY = null; load(); loadReports(); }
 }, {passive:true});
-document.body.addEventListener("touchend", () => pullY = null);
+document.querySelector("header").addEventListener("touchend", () => pullY = null);
 setTimeout(() => { map.invalidateSize(); }, 300);
 window.addEventListener("resize", () => map.invalidateSize());
 window.addEventListener("orientationchange", () => setTimeout(() => map.invalidateSize(), 300));
