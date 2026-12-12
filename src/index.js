@@ -781,7 +781,7 @@ function renderHeat(){
     minLat=Math.min(minLat,la); maxLat=Math.max(maxLat,la);
     minLng=Math.min(minLng,ln); maxLng=Math.max(maxLng,ln);
   }
-  const step = 0.0012; // ~110m cells
+  const step = 0.002; // ~110m cells
   for (let la=minLat; la<maxLat; la+=step) for (let ln=minLng; ln<maxLng; ln+=step){
     const clat = la+step/2, clng = ln+step/2;
     let score = 0;
