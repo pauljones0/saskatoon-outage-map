@@ -275,12 +275,14 @@ export default {
       const prev = await env.REPORTS.get(key, "json");
       const entry = prev || { serial: c.serial, desc: c.desc, firstSeen: now, history: [] };
       const last = entry.history[entry.history.length - 1];
-      if (!last || last.curCust !== c.curCust || last.status !== c.status) {
+      const changed = !last || last.curCust !== c.curCust || last.status !== c.status;
+      if (changed) {
         entry.history.push({ ts: now, curCust: c.curCust, initCust: c.initCust, status: c.status, cause: c.cause, outTime: c.outTime, restoreTime: c.restoreTime });
+        entry.lastSeen = now; entry.desc = c.desc;
+        if (c.curCust === 0 && !entry.restoredAt) entry.restoredAt = now;
+        if (c.curCust > 0) entry.restoredAt = null;
+        await env.REPORTS.put(key, JSON.stringify(entry), { expirationTtl: 86400 * 90 });
       }
-      entry.lastSeen = now; entry.desc = c.desc;
-      if (c.curCust === 0 && !entry.restoredAt) entry.restoredAt = now;
-      await env.REPORTS.put(key, JSON.stringify(entry), { expirationTtl: 86400 * 90 });
     }
   },
   async fetch(request, env) {
