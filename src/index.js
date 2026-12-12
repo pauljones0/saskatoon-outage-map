@@ -410,7 +410,7 @@ const PAGE = `<!doctype html>
 <meta property="og:type" content="website">
 <meta property="og:title" content="Saskatchewan Outages — is your power out?">
 <meta property="og:description" content="Check your address, see who is still out, and report power on or off. A clearer map of the City of Saskatoon's outage data.">
-<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://example.com/outages/og.jpg">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://pauljones0.uk/outages/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Saskatchewan Outages — is your power out?">
 <meta name="twitter:description" content="Check your address, see who is still out, and report power on or off.">
@@ -763,7 +763,13 @@ function cameraPadding(extra = 16){
   return { paddingTopLeft:[extra, Math.round(top)],
            paddingBottomRight:[extra, Math.round(bottom)] };
 }
+let programmaticMoveUntil = 0;
+function markProgrammaticMove(){ programmaticMoveUntil = Date.now() + 1600; }
+map.on("moveend", () => {
+  if (programmaticMoveUntil) programmaticMoveUntil = Math.min(programmaticMoveUntil, Date.now() + 80);
+});
 function fitCamera(bounds, opts = {}){
+  markProgrammaticMove();
   map.invalidateSize({ pan:false }); // first fit can run pre-layout: size ~0 made getBoundsZoom floor out to zoom 9 centred nowhere
   const pad = cameraPadding();
   // Leaflet fitBounds has no zoom floor: province-wide bounds + an expanded
@@ -783,11 +789,13 @@ function fitCamera(bounds, opts = {}){
   map.fitBounds(bounds, { ...opts, ...pad });
 }
 function flyCamera(bounds, opts = {}){
+  markProgrammaticMove();
   map.flyToBounds(bounds, { ...opts, ...cameraPadding() });
 }
 // Centre a point in the VISIBLE part of the map (above the drawer /
 // playbar, below the seg), not the geometric centre under the sheet.
 function centerPoint(lat, lng, zoom, fly = true){
+  markProgrammaticMove();
   const p = cameraPadding();
   const offset = L.point((p.paddingTopLeft[0] - p.paddingBottomRight[0]) / 2,
                          (p.paddingTopLeft[1] - p.paddingBottomRight[1]) / 2);
@@ -799,6 +807,7 @@ function centerPoint(lat, lng, zoom, fly = true){
 // Popup autopan (polygon tap, marker tap) must respect the same covered
 // areas, or Leaflet pans the popup in under the drawer.
 map.on("popupopen", (e) => {
+  markProgrammaticMove(); // autopan is ours, not user navigation
   const p = cameraPadding(12);
   const mr = map.getContainer().getBoundingClientRect();
   const popupH = e.popup.getElement() ? e.popup.getElement().offsetHeight : 0;
@@ -1123,7 +1132,7 @@ function updateResetToast(){
 map.on("moveend zoomend", updateResetToast);
 map.on("zoomend", () => provinceLayer.eachLayer(l => l.setStyle &&
   l.setStyle({ fillOpacity: map.getZoom() >= 14 ? .03 : (l._baseFill ?? .07) })));
-document.getElementById("reset-toast").onclick = () => fitToOutages();
+document.getElementById("reset-toast").onclick = () => { clearAddressForNavigation(); fitToOutages(); };
 
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   mode = b.dataset.mode; fittedOnce = false;
@@ -1183,7 +1192,10 @@ function syncReportVisibility(){
   if (show && !map.hasLayer(reportLayer)) reportLayer.addTo(map);
   if (!show && map.hasLayer(reportLayer)) map.removeLayer(reportLayer);
   const btn = document.getElementById("report-btn");
-  if (btn) btn.hidden = !(show && checkedPoint);
+  const addrEl = document.getElementById("addr");
+  const hasCheckedAddress = !!(checkedPoint && checkedQuery &&
+    addrEl && addrEl.value.trim() === checkedQuery);
+  if (btn) btn.hidden = !(show && hasCheckedAddress);
   if (!show) document.querySelectorAll(".menu").forEach(m => m.hidden = true);
 }
 let lastReports = [];
@@ -1236,7 +1248,9 @@ function markPoint(lat, lng, accuracy){
 // One verdict for address check, locate, and dropped pin. label = short
 // address, or null for "you". Returns nothing; renders into the status row.
 async function showVerdict(lat, lng, label){
+  const ptAtStart = checkedPoint;
   if (!provinceData) await loadProvince().catch(()=>{});
+  if (ptAtStart && checkedPoint !== ptAtStart) return; // cleared while loading
   const inside = (lastCases||[]).filter(c => inCase(lat,lng,c) &&
     (mode === "scheduled" ? (c.status === "scheduled" || c.status === "planned") : c.curCust > 0));
   const spIn = provinceData ? provinceData.outages.filter(o => !/restored/i.test(o.latest) &&
@@ -1670,6 +1684,29 @@ addrClear.onclick = () => {
   addrInput.value = ""; addrClear.hidden = true; hideSuggest();
   clearChecked(true); addrInput.focus();
 };
+// Paul's rule: the address bar clears only when cleared explicitly (✕ /
+// editing) or when the user navigates the map themselves (pan / zoom).
+// Programmatic camera moves (check centering, card taps, fits, popup
+// autopan) must NOT clear it — they mark programmaticMoveUntil, and
+// dragstart/wheel/pinch/keyboard are user gestures by definition.
+function clearAddressForNavigation(){
+  if (!checkedPoint && !addrInput.value) return;
+  addrInput.value = ""; addrClear.hidden = true; hideSuggest();
+  clearChecked(false);
+}
+map.on("dragstart", clearAddressForNavigation);
+map.on("zoomstart", () => {
+  if (Date.now() > programmaticMoveUntil) clearAddressForNavigation();
+});
+map.getContainer().addEventListener("wheel", clearAddressForNavigation, { passive:true });
+map.getContainer().addEventListener("dblclick", clearAddressForNavigation);
+map.getContainer().addEventListener("touchmove", (e) => {
+  if (e.touches.length >= 2) clearAddressForNavigation(); // pinch zoom
+}, { passive:true });
+map.getContainer().addEventListener("keydown", (e) => {
+  if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","+","-","=","_"].includes(e.key))
+    clearAddressForNavigation();
+});
 document.getElementById("addr-locate").onclick = () => {
   const btn = document.getElementById("addr-locate");
   if (btn.classList.contains("busy")) return;
@@ -1688,6 +1725,18 @@ document.getElementById("addr-locate").onclick = () => {
     markPoint(lat, lng, accuracy);
     await showVerdict(lat, lng, null);
     centerPoint(lat, lng, 15);
+    try {
+      const r = await fetch("/outages/geocode?lat=" + lat + "&lng=" + lng);
+      const d = await r.json();
+      if (d.display_name && checkedPoint && checkedPoint.lat === lat && checkedPoint.lng === lng
+          && !addrInput.value.trim()){
+        const short = d.display_name.split(",").slice(0,2).join(",").trim();
+        addrInput.value = short; addrClear.hidden = false;
+        checkedQuery = short; checkedLabel = short;
+        document.getElementById("report-note").innerHTML = "Reporting for <b>" + esc(short) + "</b>";
+        syncReportVisibility();
+      }
+    } catch {}
   }, () => {
     btn.classList.remove("busy");
     clearChecked(false);
@@ -1706,11 +1755,13 @@ map.on("contextmenu", async (e) => {
   try {
     const r = await fetch("/outages/geocode?lat=" + lat + "&lng=" + lng);
     const d = await r.json();
-    if (d.display_name && !addrInput.value.trim()){
+    if (d.display_name && checkedPoint && checkedPoint.lat === lat && checkedPoint.lng === lng
+        && !addrInput.value.trim()){
       const short = d.display_name.split(",").slice(0,2).join(",").trim();
       addrInput.value = short; addrClear.hidden = false;
       checkedQuery = short; checkedLabel = short;
       document.getElementById("report-note").innerHTML = "Reporting for <b>" + esc(short) + "</b>";
+      syncReportVisibility();
     }
   } catch {}
 });let suppressLogoClick = false;
