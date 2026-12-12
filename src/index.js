@@ -714,7 +714,7 @@ async function loadInner(){
   }
   list.scrollTop = savedScroll;
   if (!fittedOnce && cases.length){ fittedOnce = true; fitToOutages(); }
-  if (heatOn) renderHeat();
+  
   buildTimeline();
 }
 function fitToOutages(){
@@ -809,11 +809,11 @@ function renderHeat(){
       { color, weight:0, fillColor:color, fillOpacity:0.12+0.5*t, interactive:false }).addTo(heatLayer);
   }
 }
-heatLayer.addTo(map);
+
 async function loadReports(){
   try {
     const r = await fetch("/outages/reports"); const d = await r.json();
-    lastReports = d.reports; if (heatOn) renderHeat();
+    lastReports = d.reports; 
     reportLayer.clearLayers();
     for (const rep of [...d.reports].sort((a,b)=>a.ts-b.ts)){
       const ageH = (Date.now() - rep.ts) / 3600000;
