@@ -69,7 +69,7 @@ function parseCases(xml) {
 }
 
 const _memo = {};
-async function api(mode) {
+async function api(mode, env) {
   const hit = _memo["api:"+mode]; if (hit && Date.now()-hit.ts < 45000) return new Response(hit.body, { headers: hit.headers });
   const res = await fetch(UPSTREAM + (MODES[mode] ?? ""), {
     method: "POST",
@@ -83,10 +83,31 @@ async function api(mode) {
   }
   const xml = await res.text();
   const cases = parseCases(xml);
+  const totals = totalsOf(cases, mode);
+  if (mode === "current" && env && env.REPORTS) {
+    // Affected must survive the City dropping a restored case from the feed
+    // before its 6h window ends: the archiver keeps a KV recent-index of
+    // restored cases; add any not still in the feed (dedupe by serial,
+    // active cases already counted via the feed).
+    try {
+      const idx = (await env.REPORTS.get("recent:index", "json")) || [];
+      const now = Date.now();
+      const counted = new Set(totals._counted || []);
+      let extra = 0;
+      for (const r of idx) {
+        if (counted.has(r.serial)) continue;
+        if (now - r.restoredAt >= 6 * 3600000) continue;
+        extra += r.initCust || 0;
+      }
+      totals.customersAffected += extra;
+      totals.customersAffectedRecent = extra;
+    } catch {}
+  }
+  delete totals._counted;
   const body = JSON.stringify({
     mode,
     fetchedAt: new Date().toISOString(),
-    totals: totalsOf(cases, mode),
+    totals,
     cases,
   });
   const headers = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=0, s-maxage=45" };
@@ -112,10 +133,12 @@ function totalsOf(cases, mode) {
     const rt = parseOutTime(c.restoreTime) ?? parseOutTime(c.outTime);
     return rt !== null && now - rt < 6 * 3600000;
   };
+  const counted = cases.filter(recent);
   return {
     outages: cases.filter(c => c.curCust > 0).length,
-    customersAffected: cases.filter(recent).reduce((a, c) => a + c.initCust, 0),
+    customersAffected: counted.reduce((a, c) => a + c.initCust, 0),
     customersStillOut: cases.reduce((a, c) => a + c.curCust, 0),
+    _counted: counted.map(c => c.serial),
   };
 }
 
@@ -344,6 +367,7 @@ export default {
     const res = await fetch(UPSTREAM, { method: "POST", headers: { "Content-Length": "0" } });
     const cases = parseCases(await res.text());
     const now = Date.now();
+    const recentIdx = new Map();
     for (const c of cases) {
       const key = "case:" + c.serial;
       const prev = await env.REPORTS.get(key, "json");
@@ -358,6 +382,11 @@ export default {
         entry.vanishedAt = null;
         await env.REPORTS.put(key, JSON.stringify(entry), { expirationTtl: 86400 * 90 });
       }
+      if (c.curCust === 0) {
+        const rt = parseOutTime(c.restoreTime) ?? entry.restoredAt ?? now;
+        if (now - rt < 6 * 3600000)
+          recentIdx.set(c.serial, { serial: c.serial, initCust: c.initCust, restoredAt: rt });
+      }
     }
     // Cases that vanish from the feed without a 0 snapshot: treat vanish
     // time as approximate restoration so stats can use them (flagged).
@@ -368,14 +397,35 @@ export default {
         const serial = k.name.slice(5);
         if (seen.has(serial)) continue;
         const e = await env.REPORTS.get(k.name, "json");
-        if (!e || e.vanishedAt || !e.history.length) continue;
+        if (!e || !e.history.length) continue;
         const lastH = e.history[e.history.length - 1];
-        if (lastH.curCust === 0) continue;
+        if (lastH.curCust === 0) {
+          // Restored (or vanished) and already dropped from the feed:
+          // keep it in the recent-index until its 6h window ends.
+          const rt = e.restoredAt ?? e.vanishedAt;
+          if (rt && now - rt < 6 * 3600000)
+            recentIdx.set(serial, { serial,
+              initCust: Math.max(...e.history.map(h => h.initCust || 0)), restoredAt: rt });
+          continue;
+        }
+        if (e.vanishedAt) continue;
         e.vanishedAt = now;
         if (!e.restoredAt) e.restoredAt = now;
         e.history.push({ ts: now, curCust: 0, initCust: lastH.initCust, status: "vanished", cause: lastH.cause, outTime: lastH.outTime, restoreTime: "" });
         await env.REPORTS.put(k.name, JSON.stringify(e), { expirationTtl: 86400 * 90 });
+        recentIdx.set(serial, { serial,
+          initCust: Math.max(...e.history.map(h => h.initCust || 0)), restoredAt: e.restoredAt });
       }
+    } catch {}
+    // Persist recent-index, write-on-change only (KV write quota).
+    try {
+      const idxArr = [...recentIdx.values()]
+        .filter(r => now - r.restoredAt < 6 * 3600000)
+        .sort((a, b) => a.serial.localeCompare(b.serial)).slice(-500);
+      const idxJson = JSON.stringify(idxArr);
+      const prevIdx = await env.REPORTS.get("recent:index");
+      if (prevIdx !== idxJson)
+        await env.REPORTS.put("recent:index", idxJson, { expirationTtl: 86400 });
     } catch {}
   },
   async fetch(request, env) {
@@ -403,7 +453,7 @@ export default {
       return parcels(url.searchParams.get("mode") || "current", url.searchParams.get("serial") || "");
     }
     if (url.pathname === "/outages/api") {
-      return api(url.searchParams.get("mode") || "current");
+      return api(url.searchParams.get("mode") || "current", env);
     }
     if (url.pathname === "/outages" || url.pathname === "/outages/") {
       const cf = request.cf || {};
