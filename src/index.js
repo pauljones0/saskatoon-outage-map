@@ -68,7 +68,9 @@ function parseCases(xml) {
   return cases;
 }
 
+const _memo = {};
 async function api(mode) {
+  const hit = _memo["api:"+mode]; if (hit && Date.now()-hit.ts < 45000) return new Response(hit.body, { headers: hit.headers });
   const res = await fetch(UPSTREAM + (MODES[mode] ?? ""), {
     method: "POST",
     headers: { "Content-Length": "0", "User-Agent": "saskatoon-outage-map (open-source front end)" },
@@ -91,12 +93,9 @@ async function api(mode) {
     },
     cases,
   });
-  return new Response(body, {
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "public, max-age=30",
-    },
-  });
+  const headers = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=0, s-maxage=45" };
+  _memo["api:"+mode] = { ts: Date.now(), body, headers };
+  return new Response(body, { headers });
 }
 
 async function parcels(mode, serial) {
@@ -136,10 +135,10 @@ async function parcels(mode, serial) {
     serial, desc: c.desc, customersStillOut: c.curCust, customersAffected: c.initCust,
     parcelsInPolygon: feats.length,
     streets: Object.values(streets).sort((a, b) => b.parcels - a.parcels),
-  }), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=120, s-maxage=120" } });
+  }), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=0, s-maxage=300" } });
 }
 
-async function ipHash(request) {
+async function ipHash(request, env) {
   const ip = request.headers.get("CF-Connecting-IP") || "unknown";
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ip + ":" + (env.REPORT_SALT || "outages")));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
@@ -151,9 +150,9 @@ async function submitReport(request, env) {
   const lng = Math.round(+body.lng * 1000) / 1000;
   const kind = ["out", "back", "light"].includes(body.kind) ? body.kind : null;
   if (!kind || !Number.isFinite(lat) || !Number.isFinite(lng) ||
-      lat < 52.0 || lat > 52.3 || lng < -106.9 || lng > -106.4)
-    return json({ error: "outside Saskatoon or bad kind" }, 400);
-  const hash = await ipHash(request);
+      lat < 49.0 || lat > 60.0 || lng < -110.0 || lng > -101.0)
+    return json({ error: "outside Saskatchewan or bad kind" }, 400);
+  const hash = await ipHash(request, env);
   const gate = await env.REPORTS.get("gate:" + hash, "json");
   if (gate && gate.until > Date.now()) {
     const wait = Math.max(1, Math.ceil((gate.until - Date.now()) / 1000));
@@ -171,12 +170,14 @@ async function submitReport(request, env) {
     { expirationTtl: grief ? 960 : 660 });
   await env.REPORTS.put("report:" + hash,
     JSON.stringify({ lat, lng, kind, ts: now }), { expirationTtl: 21600 });
+  delete _memo.reports;
   return json({ ok: true });
 }
 async function province() {
+  const hit = _memo.province; if (hit && Date.now()-hit.ts < 300000) return new Response(hit.body, { headers: hit.headers });
   const [jr, kr] = await Promise.all([
-    fetch("https://www.saskpower.com/api/sitecore/Content/GetOutageJsonFile", { headers: { "User-Agent": "Mozilla/5.0" } }),
-    fetch("https://www.saskpower.com/api/sitecore/Content/GetOutageKmlFile", { headers: { "User-Agent": "Mozilla/5.0" } }),
+    fetch("https://www.saskpower.com/api/sitecore/Content/GetOutageJsonFile", { headers: { "User-Agent": "Mozilla/5.0" }, cf: { cacheTtl: 300, cacheEverything: true } }),
+    fetch("https://www.saskpower.com/api/sitecore/Content/GetOutageKmlFile", { headers: { "User-Agent": "Mozilla/5.0" }, cf: { cacheTtl: 300, cacheEverything: true } }),
   ]);
   const j = await jr.json();
   const kml = await kr.text();
@@ -194,17 +195,23 @@ async function province() {
     updated: o.Alerts && o.Alerts[0] ? o.Alerts[0].CreateDate : "",
     polygons: polys[o.Region] || [],
   }));
-  return new Response(JSON.stringify({ outages, fetchedAt: new Date().toISOString() }),
-    { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=120, s-maxage=120" } });
+  const pbody = JSON.stringify({ outages, fetchedAt: new Date().toISOString() });
+  const pheaders = { "Content-Type": "application/json", "Cache-Control": "public, max-age=0, s-maxage=300" };
+  _memo.province = { ts: Date.now(), body: pbody, headers: pheaders };
+  return new Response(pbody, { headers: pheaders });
 }
 async function listReports(env) {
+  const hit = _memo.reports; if (hit && Date.now()-hit.ts < 30000) return new Response(hit.body, { headers: hit.headers });
   const list = await env.REPORTS.list({ prefix: "report:", limit: 500 });
   const reports = [];
   for (const k of list.keys) {
     const v = await env.REPORTS.get(k.name);
     if (v) reports.push(JSON.parse(v));
   }
-  return new Response(JSON.stringify({ reports: reports.sort((a, b) => b.ts - a.ts) }), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=30, s-maxage=30" } });
+  const rbody = JSON.stringify({ reports: reports.sort((a, b) => b.ts - a.ts) });
+  const rheaders = { "Content-Type": "application/json", "Cache-Control": "public, max-age=0, s-maxage=30" };
+  _memo.reports = { ts: Date.now(), body: rbody, headers: rheaders };
+  return new Response(rbody, { headers: rheaders });
 }
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json" } });
@@ -215,7 +222,7 @@ async function submitFeedback(request, env) {
   try { body = await request.json(); } catch { return json({ error: "bad json" }, 400); }
   const text = String(body.text || "").trim().slice(0, 1000);
   if (text.length < 3) return json({ error: "feedback too short" }, 400);
-  const hash = await ipHash(request);
+  const hash = await ipHash(request, env);
   if (await env.REPORTS.get("fbgate:" + hash))
     return json({ error: "one feedback per IP per hour" }, 429);
   await env.REPORTS.put("fbgate:" + hash, "1", { expirationTtl: 3600 });
@@ -312,7 +319,11 @@ export default {
       return submitReport(request, env);
     }
     if (url.pathname === "/outages/reports") return listReports(env);
-    if (url.pathname === "/outages/feedback" && request.method === "POST") return submitFeedback(request, env);
+    if (url.pathname === "/outages/feedback" && request.method === "POST") {
+      const sfs = request.headers.get("Sec-Fetch-Site");
+      if (sfs && sfs !== "same-origin") return new Response("forbidden", { status: 403 });
+      return submitFeedback(request, env);
+    }
     if (url.pathname === "/outages/history") return history(env, url.searchParams.get("serial") || "");
     if (url.pathname === "/outages/stats") return stats(env);
     if (url.pathname === "/outages/og.jpg") {
@@ -332,7 +343,7 @@ export default {
       return new Response(page, {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
-          "Cache-Control": "public, max-age=120, s-maxage=120",
+          "Cache-Control": "public, max-age=0, s-maxage=300",
           "X-Robots-Tag": "noindex, nofollow", "X-Frame-Options": "DENY", "Permissions-Policy": "geolocation=(self)",
         },
       });
@@ -350,7 +361,7 @@ const PAGE = `<!doctype html>
 <meta property="og:type" content="website">
 <meta property="og:title" content="Saskatchewan Outages — is your power out?">
 <meta property="og:description" content="Check your address, see who is still out, and report power on or off. A clearer map of the City of Saskatoon's outage data.">
-<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://pauljones0.uk/outages/og.jpg">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://example.com/outages/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Saskatchewan Outages — is your power out?">
 <meta name="twitter:description" content="Check your address, see who is still out, and report power on or off.">
@@ -366,9 +377,7 @@ const PAGE = `<!doctype html>
   :root { color-scheme: dark; --bg:#0c0f14; --panel:#12161e; --line:#232b38; --text:#e8ecf2; --dim:#8d99ab; }
   * { box-sizing:border-box; }
   html,body { height:100dvh; overflow:hidden; overscroll-behavior:none; }
-  #verdict { grid-column:1/-1; grid-row:3; font-size:.92rem; color:var(--text); }
   .head-right { grid-row:1; grid-column:3; }
-  #verdict:empty { display:none; }
   #pull-ind { position:fixed; left:50%; top:8px; transform:translateX(-50%) translateY(-48px); z-index:1300;
     background:rgba(22,28,38,.92); border:1px solid rgba(255,255,255,.16); border-radius:999px;
     padding:.45rem 1rem; font-weight:600; transition:transform .18s ease; pointer-events:none; }
@@ -384,7 +393,7 @@ const PAGE = `<!doctype html>
            background:var(--panel); border-bottom:1px solid var(--line); }
   header h1 { font-size:1.1rem; margin:0; letter-spacing:.01em; }
   .stat b { font-size:1.35rem; font-variant-numeric:tabular-nums; }
-  .stat span { color:var(--dim); font-size:.72rem; text-transform:uppercase; letter-spacing:.06em; }
+  .stat span { white-space:nowrap; color:var(--dim); font-size:.72rem; text-transform:uppercase; letter-spacing:.06em; }
   .stat.hot b { color:#f87171; }
   #updated { margin-left:auto; color:var(--dim); font-size:.82rem; }
   .toolbar { position:relative; display:flex; flex-wrap:wrap; gap:.45rem; align-items:center; position:relative; z-index:1200; padding:.5rem 1rem;
@@ -440,11 +449,11 @@ const PAGE = `<!doctype html>
   :focus-visible { outline:2px solid #60a5fa; outline-offset:2px; }
   .logo { width:30px; height:30px; vertical-align:-8px; margin-right:.35rem; }
   header { display:grid; grid-template-columns:auto 1fr auto; align-items:center; column-gap:.6rem; } .stats{grid-column:1/-1;}
-  header h1 { white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
-  .head-right { margin-left:auto; display:flex; align-items:center; gap:.55rem; white-space:nowrap; height:28px; } .head-right > * { display:flex; align-items:center; height:28px; }
+  header h1 { grid-column:1/3; white-space:nowrap; }
+  .head-right { margin-left:auto; display:flex; align-items:center; gap:.35rem; white-space:nowrap; height:28px; } .head-right > * { display:flex; align-items:center; height:28px; }
   #feedback-btn { border:none; background:transparent; font-size:1.15rem; padding:.2rem; }
-  .stat { white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
-  .stats { display:flex; gap:clamp(.6rem,3vw,1.1rem); align-items:baseline; font-size:clamp(.72rem,2.6vw,.95rem); }
+  .stat { white-space:nowrap; text-align:center; }
+  .stats { display:flex; flex-wrap:nowrap; white-space:nowrap; gap:clamp(.6rem,3vw,1.1rem); align-items:baseline; font-size:clamp(.72rem,2.6vw,.95rem); }
   @media (max-width:760px){
     header { flex-wrap:wrap; }
     header h1 { order:1; font-size:clamp(.95rem,4.5vw,1.15rem); } .logo{width:24px;height:24px;vertical-align:-6px;} .head-right { order:2; }
@@ -529,7 +538,6 @@ const PAGE = `<!doctype html>
     #list::before { content:""; display:block; width:44px; height:5px; border-radius:999px;
             background:#3a4658; margin:.5rem auto .2rem; position:sticky; top:.5rem; z-index:2; }
     .legend { display:none; }
-    .legend { font-size:.72rem; padding:.4rem .6rem; line-height:1.55; }
     .card { padding:.6rem .8rem; }
     footer { font-size:.72rem; }
   }
@@ -537,9 +545,9 @@ const PAGE = `<!doctype html>
 </head>
 <body>
 <header>
-  <h1 id="logo-title" title="Refresh" style="cursor:pointer;white-space:nowrap;font-size:clamp(1rem,5vw,1.35rem)"><svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="10" fill="#14532d"/><path d="M6 34 Q24 20 42 34" stroke="#fbbf24" stroke-width="3" fill="none"/><path d="M10 34v-8M18 34V22M26 34V20M34 34v-9M40 34v-6" stroke="#e6edf3" stroke-width="2"/><path d="M24 6 l3 7 h-6 z" fill="#fde68a"/><path d="M24 13v7" stroke="#fde68a" stroke-width="2"/></svg> Saskatchewan Outages</h1>
+  <h1 id="logo-title" title="Refresh" style="cursor:pointer;white-space:nowrap;font-size:clamp(.88rem,4.1vw,1.35rem)"><svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="10" fill="#14532d"/><path d="M6 34 Q24 20 42 34" stroke="#fbbf24" stroke-width="3" fill="none"/><path d="M10 34v-8M18 34V22M26 34V20M34 34v-9M40 34v-6" stroke="#e6edf3" stroke-width="2"/><path d="M24 6 l3 7 h-6 z" fill="#fde68a"/><path d="M24 13v7" stroke="#fde68a" stroke-width="2"/></svg> Saskatchewan Outages</h1>
   <div class="stats">
-    <div class="stat"><b id="s-outages">–</b> <span>cases</span></div>
+    <div class="stat"><b id="s-outages">–</b> <span>outages</span></div>
     <div class="stat hot"><b id="s-still">–</b> <span>still out</span></div>
     <div class="stat"><b id="s-affected">–</b> <span>affected</span></div>
   </div>
@@ -605,7 +613,7 @@ L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_D
 const legend = L.control({ position:"bottomright" });
 legend.onAdd = () => { const d = L.DomUtil.create("div","legend");
   d.innerHTML = '<i style="background:#f87171"></i>Still out<br><i style="background:#4ade80"></i>Restored (0 out)<br>' +
-    '<i style="background:#fbbf24"></i>Planned / scheduled<br><i style="background:#c084fc"></i>Unverified';
+    '<i style="background:#fbbf24"></i>Planned / scheduled<br><i style="background:#60a5fa"></i>SaskPower planned<br><i style="background:#c084fc"></i>Unverified';
   return d; };
 legend.addTo(map);
 
@@ -618,12 +626,12 @@ function parseCityTime(s) {
   let h = +m[4];
   if (m[6] && m[6].toUpperCase() === "PM" && h < 12) h += 12;
   if (m[6] && m[6].toUpperCase() === "AM" && h === 12) h = 0;
-  return new Date(+m[1], +m[2]-1, +m[3], h, +m[5]);
+  return new Date(Date.UTC(+m[1], +m[2]-1, +m[3], h + 6, +m[5]));
 }
 function fmtTime(s) {
   if (!s) return "not given";
   const d = parseCityTime(s);
-  return isNaN(d) ? s : d.toLocaleString("en-CA",{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
+  return isNaN(d) ? s : d.toLocaleString("en-CA",{timeZone:"America/Regina",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
 }
 function ago(s) {
   const d = parseCityTime(s); if (isNaN(d)) return "";
@@ -637,6 +645,7 @@ function feederOf(c){ return (c.desc || "").split("_")[0] || "Unknown area"; }
 function isOut(c){ return c.curCust > 0; }
 function polyOf(c){ return (c.polygons && c.polygons[0]) || c.polygon || []; }
 function inCase(lat,lng,c){ return (c.polygons||[c.polygon||[]]).some(p=>p.length>=3 && pointInPolygon(lat,lng,p)); }
+function headlinePopup(c){ return c.curCust > 0 ? c.curCust.toLocaleString() + " homes still without power" : (c.status==="scheduled"||c.status==="planned") ? "Planned outage" : "Power restored"; }
 function colorOf(c){
   if (c.status === "scheduled" || c.status === "planned") return "#fbbf24";
   if (c.status === "unverified") return "#c084fc";
@@ -680,6 +689,7 @@ async function loadProvince(fly){
 async function load(){ try { return await loadInner(); } catch(e){ showToast('⚠️ Could not refresh — showing last data'); } }
 async function loadInner(){
   const res = await fetch("/outages/api?mode=" + mode);
+  if (!res.ok) throw new Error("api " + res.status);
   const data = await res.json();
   lastCases = data.cases;
   document.getElementById("s-outages").textContent = data.totals.outages;
@@ -693,17 +703,17 @@ async function loadInner(){
     const ot = parseCityTime(c.outTime).getTime() || 0;
     return Math.max(rt || 0, ot);
   };
-  const cases = [...data.cases].sort((a,b)=> changedAt(b)-changedAt(a) || b.curCust-a.curCust);
+  const shown = mode === "current" ? data.cases.filter(c => c.curCust > 0) : data.cases;
+  const cases = [...shown].sort((a,b)=> changedAt(b)-changedAt(a) || b.curCust-a.curCust);
   layer.clearLayers(); shapes.clear();
   const list = document.getElementById("list");
   const savedScroll = list.scrollTop;
-  list.innerHTML = cases.length ? "" : '<div class="empty">No outages right now. 🎉</div>';
+  list.innerHTML = cases.length ? "" : '<div class="empty">' + (mode === "scheduled" ? "No scheduled outages." : "No outages right now. 🎉") + '</div>';
   let lastGroup = null;
 
   for (const c of cases){
     const color = colorOf(c), out = isOut(c);
-    const popup = "<b>" + esc(c.status) + "</b> · case #" + esc(c.serial) +
-      "<br><span style='font-family:monospace'>" + esc(c.desc) + "</span>" +
+    const popup = "<b>" + headlinePopup(c) + "</b>" +
       "<br>Out since " + fmtTime(c.outTime) + " (" + ago(c.outTime) + ")" +
       "<br><b>" + c.curCust.toLocaleString() + "</b> still out of " + c.initCust.toLocaleString() + " affected" +
       "<br>Cause: " + esc(c.cause || "unknown") +
@@ -780,7 +790,7 @@ function updateResetToast(){
   const toast = document.getElementById("reset-toast");
   if (!fitBoundsCache){ toast.hidden = true; return; }
   const view = map.getBounds();
-  toast.hidden = view.intersects(fitBoundsCache) && view.contains(fitBoundsCache.getCenter());
+  toast.hidden = map.getZoom() >= 11 && view.intersects(fitBoundsCache) && view.contains(fitBoundsCache.getCenter());
 }
 map.on("moveend zoomend", updateResetToast);
 document.getElementById("reset-toast").onclick = () => fitToOutages();
@@ -789,7 +799,7 @@ document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   mode = b.dataset.mode; fittedOnce = false;
   document.getElementById("addr-result").hidden = true;
   document.querySelectorAll("[data-mode]").forEach(x=>x.setAttribute("aria-pressed", x===b));
-  if (mode === "province") loadProvince(true); else { map.removeLayer(provinceLayer); load(); }
+  load(); if (!provinceData) loadProvince().catch(()=>{});
 });
 document.getElementById("addr-form").onsubmit = async (e) => {
   e.preventDefault();
@@ -799,9 +809,9 @@ document.getElementById("addr-form").onsubmit = async (e) => {
   out.hidden = false; out.textContent = "Looking up…";
   try {
     const r = await fetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" +
-      encodeURIComponent(q + ", Saskatoon, SK"));
+      encodeURIComponent(q + ", Saskatchewan"));
     const hits = await r.json();
-    if (!hits.length){ out.textContent = "Address not found."; return; }
+    if (!hits.length){ checkedPoint = null; document.getElementById("report-btn").hidden = true; out.textContent = "Address not found."; return; }
     const lat = +hits[0].lat, lng = +hits[0].lon;
     if (!provinceData) await loadProvince().catch(()=>{});
     checkedPoint = { lat, lng }; document.getElementById("report-btn").hidden = false;
@@ -907,7 +917,7 @@ handle.addEventListener("pointermove", (e) => {
   const list = document.getElementById("list");
   list.style.maxHeight = Math.max(0, Math.min(window.innerHeight-300, drag.startH+dy)) + "px";
 });
-handle.addEventListener("pointercancel", () => { dragging = false; list.style.maxHeight = ""; });
+handle.addEventListener("pointercancel", () => { drag = null; document.getElementById("list").style.maxHeight = ""; positionPlaybar(); });
 handle.addEventListener("pointerup", () => {
   if (!drag) return;
   const list = document.getElementById("list");
@@ -973,7 +983,7 @@ function updatePlayLabel(moveCam){
   const i = +document.getElementById("play-range").value;
   const ev = timeline[i];
   document.getElementById("play-label").textContent = ev
-    ? new Date(ev.t).toLocaleTimeString("en-CA",{hour:"numeric",minute:"2-digit"}) +
+    ? new Date(ev.t).toLocaleString("en-CA",{timeZone:"America/Regina",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}) +
       (ev.kind === "restored" ? " · restored" : " · " + ev.c.curCust.toLocaleString() + " out")
     : "";
   document.querySelectorAll(".card").forEach(el=>el.classList.toggle("active", ev && el.dataset.serial===ev.c.serial));
@@ -1013,14 +1023,6 @@ document.getElementById("play-btn").onclick = (e) => {
       document.getElementById("play-btn").innerHTML = PLAY_SVG; }
   }, 1400);
 };
-document.getElementById("list").addEventListener("scroll", () => {
-  const list = document.getElementById("list");
-  const cards = [...list.querySelectorAll(".card")];
-  const top = list.getBoundingClientRect().top;
-  let best = null, bestD = 1e9;
-  for (const c of cards){ const d = Math.abs(c.getBoundingClientRect().top - top); if (d < bestD){ bestD = d; best = c; } }
-  cards.forEach(c => c.classList.toggle("active", c === best));
-}, { passive:true });
 function tickUpdated(){
   if (!window._fetchedAt) return;
   const s = Math.max(0, Math.round((Date.now()-window._fetchedAt)/1000));
@@ -1030,6 +1032,7 @@ setInterval(tickUpdated, 1000);
 load();
 loadReports();
 loadProvince().catch(()=>{});
+document.getElementById("addr").addEventListener("input", (e) => { if (!e.target.value.trim()){ checkedPoint = null; document.getElementById("report-btn").hidden = true; } });
 document.getElementById("addr-locate").onclick = () => {
   const out = document.getElementById("addr-result");
   out.hidden = false; out.textContent = "Finding your location…";
@@ -1063,7 +1066,7 @@ map.on("contextmenu", async (e) => {
   try {
     const r = await fetch("https://nominatim.openstreetmap.org/reverse?format=json&lat=" + lat + "&lon=" + lng);
     const d = await r.json();
-    if (d.display_name) document.getElementById("addr").value = d.display_name.split(",").slice(0,2).join(",");
+    if (d.display_name && !document.getElementById("addr").value.trim()) document.getElementById("addr").value = d.display_name.split(",").slice(0,2).join(",");
   } catch {}
 });
 let suppressLogoClick = false;
@@ -1104,7 +1107,7 @@ document.getElementById("auto").onclick = (e) => {
   clearInterval(autoTimer);
   if (on){ load(); autoTimer = setInterval(() => { if (!document.hidden) load(); }, 60000); }
 };
-setInterval(() => { if (!document.hidden) loadReports(); }, 60000);
+setInterval(() => { if (!document.hidden && document.getElementById("auto").getAttribute("aria-pressed") === "true") loadReports(); }, 60000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden){ load(); loadReports(); } });
 </script>
 </body>
