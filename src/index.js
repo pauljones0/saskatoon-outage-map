@@ -933,7 +933,10 @@ document.getElementById("addr-locate").onclick = () => {
     map.flyTo([lat,lng], 16);
     L.circleMarker([lat,lng], { radius:8, color:"#60a5fa", fillColor:"#60a5fa", fillOpacity:.9 }).addTo(map);
     const inside = (lastCases||[]).filter(c => c.curCust > 0 && c.polygon.length >= 3 && pointInPolygon(lat,lng,c.polygon));
-    showToast(inside.length ? "⚠️ Power out near you — " + inside[0].curCust.toLocaleString() + " homes" : "✅ Power looks fine here"); out.hidden = true;
+    const spInside = provinceData ? provinceData.outages.filter(o => !/restored/i.test(o.latest) && o.polygons.some(p => pointInPolygon(lat,lng,p))) : [];
+    showToast(inside.length ? "⚠️ Power out near you — " + inside[0].curCust.toLocaleString() + " homes"
+      : spInside.length ? "⚠️ SaskPower outage area: " + spInside[0].region
+      : "✅ Power looks fine here"); out.hidden = true;
     document.getElementById("report-note").textContent = "Reporting for: your location";
   }, () => { out.textContent = "Location permission denied — enter your address instead."; },
   { enableHighAccuracy:true, timeout:10000 });
