@@ -45,7 +45,11 @@ function parseCases(xml) {
       .split(",").map(Number).filter((n) => Number.isFinite(n));
     const polygon = [];
     for (let i = 0; i + 1 < coords.length; i += 2) polygon.push([coords[i], coords[i + 1]]);
+    const serial0 = field(b, "SERIAL").replace(/^\*/, "");
+    const existing = cases.find(c => c.serial === serial0);
+    if (existing) { existing.polygons.push(polygon); continue; }
     cases.push({
+      polygons: [polygon],
       serial: field(b, "SERIAL").replace(/^\*/, ""),
       desc: field(b, "DESC"),
       notes: field(b, "NOTES"),
@@ -404,7 +408,7 @@ const PAGE = `<!doctype html>
     .stats { order:3; flex-basis:100%; gap:.9rem; }
     .stat { font-size:.8rem; } .stat b { font-size:1rem; }
   }
-  dialog form { display:block; }
+  #feedback-form { display:block; } .leaflet-bottom { z-index:500 !important; }
   dialog .dialog-actions button { min-height:44px; padding:.55rem 1.1rem; }
   #auto { border:none; background:transparent; color:#4ade80; font-size:1.15rem; padding:0; width:28px; height:28px; line-height:28px; text-align:center; transform-origin:50% 50%;
           animation:spin 4s linear infinite; text-shadow:0 0 8px rgba(74,222,128,.8); }
@@ -612,7 +616,7 @@ async function loadProvince(){
   for (const o of d.outages){
     if (/restored/i.test(o.latest)) continue;
     active++;
-    const planned = /planned/i.test(o.planned);
+    const planned = /^planned$/i.test(o.planned);
     for (const poly of o.polygons){
     L.polygon(poly, { color: planned ? "#60a5fa" : "#f87171", weight:1.5, fillColor: planned ? "#60a5fa" : "#f87171", fillOpacity:.25 })
       .bindPopup("<b>" + esc(o.region) + "</b><br>" + esc(o.latest) + "<br><i>SaskPower, updated " + esc(o.updated) + "</i>")
@@ -624,7 +628,8 @@ async function loadProvince(){
   if (bounds.length) map.flyToBounds(bounds, { padding:[20,20] });
   showToast(active + " SaskPower areas out across Saskatchewan");
 }
-async function load(){
+async function load(){ try { return await loadInner(); } catch(e){ showToast('⚠️ Could not refresh — showing last data'); } }
+async function loadInner(){
   const res = await fetch("/outages/api?mode=" + mode);
   const data = await res.json();
   lastCases = data.cases;
@@ -885,7 +890,7 @@ let timeline = [], playTimer = null;
 function buildTimeline(){
   timeline = [];
   for (const c of (lastCases||[])){
-    const t = Date.parse(c.outTime);
+    const t = typeof parseCityTime==='function' ? parseCityTime(c.outTime) : Date.parse(c.outTime);
     if (Number.isFinite(t)) timeline.push({ t, c, kind:"out" });
   }
   timeline.sort((a,b)=>a.t-b.t);
