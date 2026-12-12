@@ -69,6 +69,18 @@ function parseCases(xml) {
 }
 
 const _memo = {};
+async function withEtag(request, resp){
+  if (!resp.ok || !(resp.headers.get("Content-Type")||"").includes("json")) return resp;
+  const body = await resp.text();
+  const stable = body.replace(/"fetchedAt":"[^"]*",?/, "");
+  let h = 2166136261;
+  for (let i = 0; i < stable.length; i++){ h ^= stable.charCodeAt(i); h = Math.imul(h, 16777619); }
+  const etag = '"' + (h >>> 0).toString(36) + "-" + body.length + '"';
+  const headers = new Headers(resp.headers); headers.set("ETag", etag);
+  if ((request.headers.get("If-None-Match") || "").includes(etag))
+    return new Response(null, { status: 304, headers });
+  return new Response(body, { status: resp.status, headers });
+}
 async function api(mode, env) {
   const hit = _memo["api:"+mode]; if (hit && Date.now()-hit.ts < 45000) return new Response(hit.body, { headers: hit.headers });
   const res = await fetch(UPSTREAM + (MODES[mode] ?? ""), {
@@ -219,7 +231,7 @@ async function submitReport(request, env) {
     const idx = (await env.REPORTS.get("reports:index", "json")) || [];
     const kept = idx.filter(r => r.hash !== hash && now - r.ts < 21600000);
     kept.push({ hash, lat, lng, kind, ts: now });
-    await env.REPORTS.put("reports:index", JSON.stringify(kept.slice(-500)), { expirationTtl: 21600 });
+    await env.REPORTS.put("reports:index", JSON.stringify(kept.slice(-500)));
   } catch {}
   delete _memo.reports;
   return json({ ok: true });
@@ -378,8 +390,17 @@ async function submitFeedback(request, env) {
   return json({ ok: true });
 }
 
-async function history(env, serial) {
-  const entry = await env.REPORTS.get("case:" + serial, "json");
+async function history(env, serial, serials) {
+  if (serials) {
+    const list = serials.split(",").map(x => x.trim().slice(0,32)).filter(Boolean).slice(0,100);
+    const out = {};
+    await Promise.all(list.map(async (id) => {
+      const e = await env.REPORTS.get("case:" + id, "json");
+      if (e && Array.isArray(e.history)) out[id] = e.history;
+    }));
+    return json({ histories: out });
+  }
+  const entry = await env.REPORTS.get("case:" + serial.slice(0,32), "json");
   if (!entry) return json({ error: "no history yet (archiving started recently)" }, 404);
   return json(entry);
 }
@@ -426,7 +447,10 @@ const OG_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBAUEBAYFBQUGBgYHCQ4JCQgI
 export default {
   async scheduled(event, env) {
     const res = await fetch(UPSTREAM, { method: "POST", headers: { "Content-Length": "0" } });
-    const cases = parseCases(await res.text());
+    if (!res.ok) return;
+    const xml = await res.text();
+    if (!xml.includes("<OMSCASES>") && !xml.includes("<NewDataSet")) return;
+    const cases = parseCases(xml);
     const now = Date.now();
     const recentIdx = new Map();
     // Single active-index key instead of list+get-every-case every minute
@@ -519,26 +543,26 @@ export default {
       if (sfs && sfs !== "same-origin") return new Response("forbidden", { status: 403 });
       return submitReport(request, env);
     }
-    if (url.pathname === "/outages/reports") return listReports(env);
+    if (url.pathname === "/outages/reports") return withEtag(request, await listReports(env));
     if (url.pathname === "/outages/geocode") return geocode(url);
     if (url.pathname === "/outages/feedback" && request.method === "POST") {
       const sfs = request.headers.get("Sec-Fetch-Site");
       if (sfs && sfs !== "same-origin") return new Response("forbidden", { status: 403 });
       return submitFeedback(request, env);
     }
-    if (url.pathname === "/outages/history") return history(env, url.searchParams.get("serial") || "");
-    if (url.pathname === "/outages/stats") return stats(env);
+    if (url.pathname === "/outages/history") return withEtag(request, await history(env, url.searchParams.get("serial") || "", url.searchParams.get("serials")));
+    if (url.pathname === "/outages/stats") return withEtag(request, await stats(env));
     if (url.pathname === "/outages/og.jpg") {
-      const bin = Uint8Array.from(atob(OG_JPG_B64), c => c.charCodeAt(0));
+      const bin = _memo.ogBin || (_memo.ogBin = Uint8Array.from(atob(OG_JPG_B64), c => c.charCodeAt(0)));
       return new Response(bin, { headers: { "Content-Type": "image/jpeg", "Content-Length": String(bin.length), "Cache-Control": "public, max-age=86400, s-maxage=86400" } });
     }
-    if (url.pathname === "/outages/province") return province();
-    if (url.pathname === "/outages/province-history") return provinceHistory(env);
+    if (url.pathname === "/outages/province") return withEtag(request, await province());
+    if (url.pathname === "/outages/province-history") return withEtag(request, await provinceHistory(env));
     if (url.pathname === "/outages/parcels") {
-      return parcels(url.searchParams.get("mode") || "current", url.searchParams.get("serial") || "");
+      return parcels(["current","scheduled","last24"].includes(url.searchParams.get("mode")) ? url.searchParams.get("mode") : "current", (url.searchParams.get("serial") || "").slice(0,32));
     }
     if (url.pathname === "/outages/api") {
-      return api(url.searchParams.get("mode") || "current", env);
+      return withEtag(request, await api(["current","scheduled","last24"].includes(url.searchParams.get("mode")) ? url.searchParams.get("mode") : "current", env));
     }
     if (url.pathname === "/outages" || url.pathname === "/outages/") {
       const cf = request.cf || {};
@@ -1672,12 +1696,11 @@ function ensureHistory(){
   if (historyBySerial || historyPromise) return historyPromise;
   historyPromise = (async () => {
     const out = {};
-    await Promise.all((lastCases||[]).map(async (c) => {
-      try {
-        const r = await fetch("/outages/history?serial=" + encodeURIComponent(c.serial));
-        if (r.ok){ const d = await r.json(); if (Array.isArray(d.history)) out[c.serial] = d.history; }
-      } catch {}
-    }));
+    try {
+      const ids = (lastCases||[]).map(c => c.serial).join(",");
+      const r = await fetch("/outages/history?serials=" + encodeURIComponent(ids));
+      if (r.ok){ const d = await r.json(); Object.assign(out, d.histories || {}); }
+    } catch {}
     historyBySerial = out;
     buildTimeline(); // rebuild with real change events; playhead time preserved
   })();
