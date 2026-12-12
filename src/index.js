@@ -157,7 +157,15 @@ async function submitReport(request, env) {
     return json({ error: "Slow mode is on — you already reported recently. You can report again in " + wait + "s.", retryAfterSec: wait }, 429);
   }
   const now = Date.now();
-  await env.REPORTS.put("gate:" + hash, JSON.stringify({ until: Date.now() + 60000 }), { expirationTtl: 120 });
+  const hist = (gate && gate.hist) || [];
+  const recent = hist.filter(h => now - h.ts < 600000);
+  const far = recent.filter(h => Math.hypot(h.lat-lat, (h.lng-lng)*0.61) > 0.02).length;
+  const flips = recent.filter(h => h.kind !== kind && now - h.ts < 300000).length;
+  const grief = far >= 3 || flips >= 2;
+  recent.push({ lat, lng, kind, ts: now });
+  await env.REPORTS.put("gate:" + hash,
+    JSON.stringify({ until: now + (grief ? 900000 : 60000), hist: recent.slice(-8) }),
+    { expirationTtl: grief ? 960 : 660 });
   await env.REPORTS.put("report:" + hash,
     JSON.stringify({ lat, lng, kind, ts: now }), { expirationTtl: 21600 });
   return json({ ok: true });
@@ -306,7 +314,7 @@ const PAGE = `<!doctype html>
   .stat span { color:var(--dim); font-size:.72rem; text-transform:uppercase; letter-spacing:.06em; }
   .stat.hot b { color:#f87171; }
   #updated { margin-left:auto; color:var(--dim); font-size:.82rem; }
-  .toolbar { display:flex; flex-wrap:wrap; gap:.45rem; align-items:center; position:relative; z-index:1200; padding:.5rem 1rem;
+  .toolbar { position:relative; display:flex; flex-wrap:wrap; gap:.45rem; align-items:center; position:relative; z-index:1200; padding:.5rem 1rem;
              background:var(--panel); border-bottom:1px solid var(--line); }
   .toolbar button, .toolbar input { font:inherit; border-radius:999px; border:1px solid #2e3949;
     background:#1a212d; color:var(--text); padding:.34rem .95rem; }
@@ -319,7 +327,10 @@ const PAGE = `<!doctype html>
     border:none; background:transparent; color:#60a5fa; padding:.35rem; min-height:0;
     display:flex; align-items:center; border-radius:999px; }
   #addr-locate:hover { background:rgba(96,165,250,.15); }
-  .seg { display:flex; background:#1a212d; border:1px solid #2e3949; border-radius:999px; padding:2px; }
+  #addr-check { position:absolute; right:4px; top:50%; transform:translateY(-50%);
+    border:none; background:#2563eb; color:#fff; border-radius:999px; padding:.35rem .9rem; min-height:0; font-weight:600; }
+  .toolbar input { padding-right:5.2rem !important; }
+  .seg { position:absolute; z-index:800; left:12px; top:calc(100% + 10px); display:flex; background:rgba(22,28,38,.78) !important; backdrop-filter:blur(12px); background:#1a212d; border:1px solid #2e3949; border-radius:999px; padding:2px; }
   .seg button { border:none; background:transparent; padding:.3rem .8rem; }
   .seg button[aria-pressed="true"] { background:#2563eb; color:#fff; }
   .primary { background:#b45309 !important; border-color:#b45309 !important; color:#fff !important; font-weight:700; }
@@ -357,7 +368,7 @@ const PAGE = `<!doctype html>
   .logo { width:30px; height:30px; vertical-align:-8px; margin-right:.35rem; }
   header { flex-wrap:nowrap; }
   header h1 { white-space:nowrap; }
-  .head-right { margin-left:auto; display:flex; align-items:center; gap:.4rem; white-space:nowrap; }
+  .head-right { margin-left:auto; display:flex; align-items:center; gap:.55rem; white-space:nowrap; height:28px; } .head-right > * { display:flex; align-items:center; height:28px; }
   #feedback-btn { border:none; background:transparent; font-size:1.15rem; padding:.2rem; }
   .stat { white-space:nowrap; }
   .stats { display:flex; gap:clamp(.6rem,3vw,1.1rem); align-items:baseline; font-size:clamp(.72rem,2.6vw,.95rem); }
@@ -376,6 +387,11 @@ const PAGE = `<!doctype html>
   @keyframes spin { to { transform:rotate(360deg); } }
   button { min-height:40px; }
   .card { cursor:pointer; }
+  #toast { position:fixed; left:50%; bottom:calc(30dvh + 16px); transform:translateX(-50%) translateY(20px);
+    background:rgba(22,28,38,.92); backdrop-filter:blur(14px); color:var(--text); z-index:1200;
+    border:1px solid rgba(255,255,255,.14); border-radius:999px; padding:.6rem 1.2rem; font-weight:600;
+    opacity:0; pointer-events:none; transition:all .3s ease; white-space:nowrap; }
+  #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
   .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:.5rem; }
   .leaflet-top.leaflet-right { z-index:500; }
   #addr-result { width:100%; font-size:.88rem; color:var(--dim); }
@@ -405,7 +421,7 @@ const PAGE = `<!doctype html>
     header h1 { font-size:1rem; width:100%; }
     .stat b { font-size:1.1rem; }
     #updated { font-size:.75rem; }
-    .toolbar { padding:.5rem .8rem; }
+    .toolbar { position:relative; padding:.5rem .8rem; }
     .toolbar form { flex:1 1 100%; min-width:0; } .toolbar form button { flex:0 0 auto; }
     .toolbar button { padding:.4rem .85rem; font-size:.92rem; }
     
@@ -455,8 +471,8 @@ const PAGE = `<!doctype html>
       <button type="button" id="addr-locate" title="Use my location" aria-label="Use my location">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
       </button>
+      <button type="submit" id="addr-check">Check</button>
     </div>
-    <button type="submit">Check</button>
   </form>
   <div class="seg" role="group" aria-label="Which outages to show">
     <button data-mode="current" aria-pressed="true">Current</button>
@@ -584,8 +600,10 @@ async function load(){
       : (c.status === "scheduled" || c.status === "planned") ? "Planned outage · " + c.initCust.toLocaleString() + " homes"
       : "Power restored";
     const restore = c.restoreTime ? " · back by <b>" + fmtTime(c.restoreTime) + "</b>" : "";
+    const when = out ? 'Out since <b>' + fmtTime(c.outTime) + "</b> (" + ago(c.outTime) + ")"
+      : 'Was out from <b>' + fmtTime(c.outTime) + "</b>";
     card.innerHTML = '<h2><span class="dot" style="background:' + color + '"></span>' + headline + "</h2>" +
-      '<div class="meta">Out since <b>' + fmtTime(c.outTime) + "</b> (" + ago(c.outTime) + ")" + restore +
+      '<div class="meta">' + when + restore +
       (c.cause && c.cause.toLowerCase() !== "unknown" ? " · cause: " + esc(c.cause) : "") +
       (c.message ? "<br>" + esc(c.message) : "") + "</div>";
     const activate = () => {
@@ -793,6 +811,12 @@ handle.addEventListener("pointerup", () => {
   else if (h > window.innerHeight*0.45) sheet.classList.add("expanded");
   drag = null;
 });
+function showToast(msg){
+  let t = document.getElementById("toast");
+  if (!t){ t = document.createElement("div"); t.id = "toast"; document.body.appendChild(t); }
+  t.textContent = msg; t.className = "show";
+  clearTimeout(t._h); t._h = setTimeout(() => t.className = "", 4000);
+}
 function tickUpdated(){
   if (!window._fetchedAt) return;
   const s = Math.max(0, Math.round((Date.now()-window._fetchedAt)/1000));
@@ -811,13 +835,22 @@ document.getElementById("addr-locate").onclick = () => {
     map.flyTo([lat,lng], 16);
     L.circleMarker([lat,lng], { radius:8, color:"#60a5fa", fillColor:"#60a5fa", fillOpacity:.9 }).addTo(map);
     const inside = (lastCases||[]).filter(c => c.curCust > 0 && c.polygon.length >= 3 && pointInPolygon(lat,lng,c.polygon));
-    out.textContent = inside.length
-      ? "⚠️ You are inside an outage area — " + inside[0].curCust.toLocaleString() + " homes still without power there."
-      : "✅ You are not inside any outage area shown.";
+    showToast(inside.length ? "⚠️ Power out near you — " + inside[0].curCust.toLocaleString() + " homes" : "✅ Power looks fine here"); out.hidden = true;
     document.getElementById("report-note").textContent = "Reporting for: your location";
   }, () => { out.textContent = "Location permission denied — enter your address instead."; },
   { enableHighAccuracy:true, timeout:10000 });
 };
+map.on("contextmenu", async (e) => {
+  const { lat, lng } = e.latlng;
+  checkedPoint = { lat, lng };
+  document.getElementById("report-note").textContent = "Reporting for: dropped pin";
+  showToast("📍 Pin dropped — tap Report for this spot");
+  try {
+    const r = await fetch("https://nominatim.openstreetmap.org/reverse?format=json&lat=" + lat + "&lon=" + lng);
+    const d = await r.json();
+    if (d.display_name) document.getElementById("addr").value = d.display_name.split(",").slice(0,2).join(",");
+  } catch {}
+});
 document.getElementById("logo-title").onclick = () => location.reload();
 // pull-to-refresh on the map
 let pullY = null;
