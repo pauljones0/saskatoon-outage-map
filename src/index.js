@@ -224,8 +224,7 @@ async function submitReport(request, env) {
   delete _memo.reports;
   return json({ ok: true });
 }
-async function province() {
-  const hit = _memo.province; if (hit && Date.now()-hit.ts < 300000) return new Response(hit.body, { headers: hit.headers });
+async function fetchProvinceOutages() {
   const [jr, kr] = await Promise.all([
     fetch("https://www.saskpower.com/api/sitecore/Content/GetOutageJsonFile", { headers: { "User-Agent": "Mozilla/5.0" }, cf: { cacheTtl: 300, cacheEverything: true } }),
     fetch("https://www.saskpower.com/api/sitecore/Content/GetOutageKmlFile", { headers: { "User-Agent": "Mozilla/5.0" }, cf: { cacheTtl: 300, cacheEverything: true } }),
@@ -240,16 +239,73 @@ async function province() {
       .filter(p => Number.isFinite(p[0]));
     if (pts.length >= 3) (polys[name] = polys[name] || []).push(pts.length > 60 ? pts.filter((_, i) => i % 3 === 0) : pts);
   }
-  const seen = new Set(); const outages = (j.Outages || []).filter(o => !seen.has(o.Region) && seen.add(o.Region)).map(o => ({
+  const seen = new Set();
+  return (j.Outages || []).filter(o => !seen.has(o.Region) && seen.add(o.Region)).map(o => ({
     id: o.OutageId, region: o.Region, planned: o.Planned,
     latest: o.Alerts && o.Alerts[0] ? o.Alerts[0].Message.trim() : "",
     updated: o.Alerts && o.Alerts[0] ? o.Alerts[0].CreateDate : "",
     polygons: polys[o.Region] || [],
   }));
+}
+async function province() {
+  const hit = _memo.province; if (hit && Date.now()-hit.ts < 300000) return new Response(hit.body, { headers: hit.headers });
+  const outages = await fetchProvinceOutages();
   const pbody = JSON.stringify({ outages, fetchedAt: new Date().toISOString() });
   const pheaders = { "Content-Type": "application/json", "Cache-Control": "public, max-age=0, s-maxage=300" };
   _memo.province = { ts: Date.now(), body: pbody, headers: pheaders };
   return new Response(pbody, { headers: pheaders });
+}
+// SaskPower has no history feed, so the cron archives it: per-region state
+// events (present/planned/latest/updated) in one KV key, geometry stored
+// once per region (latest snapshot, same caveat as city cases). Write only
+// when a region actually changed (KV write quota); history pruned to 7 days
+// keeping one pre-cutoff event so state at the window start stays known.
+async function archiveProvince(env, now) {
+  const outages = await fetchProvinceOutages();
+  if (!outages.length) return; // upstream hiccup: never archive a mass-restore
+  const store = (await env.REPORTS.get("prov:history", "json")) || { regions: {} };
+  let changed = false;
+  const seen = new Set();
+  for (const o of outages) {
+    seen.add(o.region);
+    let entry = store.regions[o.region];
+    if (!entry) { entry = store.regions[o.region] = { region: o.region, polygons: o.polygons, history: [] }; }
+    const last = entry.history[entry.history.length - 1];
+    const geomChanged = JSON.stringify(entry.polygons) !== JSON.stringify(o.polygons);
+    if (!last || !last.present || last.planned !== o.planned ||
+        last.latest !== o.latest || last.updated !== o.updated || geomChanged) {
+      entry.history.push({ ts: now, present: true, planned: o.planned, latest: o.latest, updated: o.updated });
+      entry.polygons = o.polygons;
+      changed = true;
+    }
+  }
+  for (const entry of Object.values(store.regions)) {
+    const last = entry.history[entry.history.length - 1];
+    if (!seen.has(entry.region) && last && last.present) {
+      entry.history.push({ ts: now, present: false, planned: last.planned, latest: "", updated: last.updated });
+      changed = true;
+    }
+  }
+  const cutoff = now - 7 * 86400000;
+  for (const [region, entry] of Object.entries(store.regions)) {
+    const keepFrom = entry.history.findIndex(h => h.ts >= cutoff);
+    if (keepFrom > 1) { entry.history = entry.history.slice(keepFrom - 1); changed = true; }
+    const last = entry.history[entry.history.length - 1];
+    if (last && !last.present && last.ts < cutoff) { delete store.regions[region]; changed = true; }
+  }
+  if (changed) await env.REPORTS.put("prov:history", JSON.stringify(store));
+}
+async function provinceHistory(env) {
+  const hit = _memo.provHistory; if (hit && Date.now()-hit.ts < 60000) return new Response(hit.body, { headers: hit.headers });
+  const store = (await env.REPORTS.get("prov:history", "json")) || { regions: {} };
+  const regions = Object.values(store.regions);
+  let since = null;
+  for (const r of regions) if (r.history.length)
+    since = since === null ? r.history[0].ts : Math.min(since, r.history[0].ts);
+  const body = JSON.stringify({ regions, since, fetchedAt: new Date().toISOString() });
+  const headers = { "Content-Type": "application/json", "Cache-Control": "public, max-age=0, s-maxage=60" };
+  _memo.provHistory = { ts: Date.now(), body, headers };
+  return new Response(body, { headers });
 }
 async function listReports(env) {
   const hit = _memo.reports; if (hit && Date.now()-hit.ts < 30000) return new Response(hit.body, { headers: hit.headers });
@@ -427,6 +483,12 @@ export default {
       if (prevIdx !== idxJson)
         await env.REPORTS.put("recent:index", idxJson, { expirationTtl: 86400 });
     } catch {}
+    // SaskPower archiving, throttled to 5-minute boundaries (their feed
+    // updates every few hours normally; cf cacheTtl is 300s anyway).
+    try {
+      const schedMin = new Date(event.scheduledTime || now).getUTCMinutes();
+      if (schedMin % 5 === 0) await archiveProvince(env, now);
+    } catch {}
   },
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -449,6 +511,7 @@ export default {
       return new Response(bin, { headers: { "Content-Type": "image/jpeg", "Cache-Control": "public, max-age=86400, s-maxage=86400" } });
     }
     if (url.pathname === "/outages/province") return province();
+    if (url.pathname === "/outages/province-history") return provinceHistory(env);
     if (url.pathname === "/outages/parcels") {
       return parcels(url.searchParams.get("mode") || "current", url.searchParams.get("serial") || "");
     }
@@ -960,6 +1023,7 @@ map.getPane("mePane").style.pointerEvents = "none";
 let layer = L.layerGroup().addTo(map);
 let chronoLayer = L.layerGroup(), chronoActive = false;
 let historyBySerial = null, historyPromise = null;
+let provHistory = null, provHistoryPromise = null;
 let mode = "current", shapes = new Map(), lastCases = [], fittedOnce = false;
 let cityLoadedMode = null, provinceLoadedMode = null, provinceShown = [], cityTotals = null;
 let loadSeq = 0, provinceSeq = 0, fitShapeBounds = [];
@@ -1575,6 +1639,19 @@ function ensureHistory(){
   })();
   return historyPromise;
 }
+// Archived SaskPower snapshots (cron, write-on-change): real province
+// history for the scrubber instead of the updated-stamp heuristic.
+function ensureProvHistory(){
+  if (provHistory || provHistoryPromise) return provHistoryPromise;
+  provHistoryPromise = (async () => {
+    try {
+      const r = await fetch("/outages/province-history");
+      if (r.ok){ const d = await r.json(); if (Array.isArray(d.regions)) provHistory = d; }
+    } catch {}
+    if (chronoActive) renderChrono();
+  })();
+  return provHistoryPromise;
+}
 function buildTimeline(){
   const range = document.getElementById("play-range");
   const bar = document.getElementById("playbar");
@@ -1705,10 +1782,24 @@ function renderChrono(){
   refreshChronoCards(ev.t);
   const when = new Date(ev.t).toLocaleString("en-CA",
     { timeZone:"America/Regina", month:"short", day:"numeric", hour:"numeric", minute:"2-digit" });
-  // SaskPower has no history feed, only per-area "updated": show areas
-  // already reported by the playhead, never forward-fill today's areas
-  // into the past. Popup carries the updated stamp so it stays honest.
-  if (provinceData) for (const o of provinceData.outages){
+  // SaskPower: archived snapshots (cron) give real as-of-playhead state
+  // once the playhead reaches the archive start -- including areas since
+  // restored/removed. Before that, fall back to per-area "updated": show
+  // areas already reported by the playhead, never forward-fill today's
+  // areas into the past. Popup carries the updated stamp either way.
+  const provArchived = provHistory && provHistory.since !== null && ev.t >= provHistory.since;
+  if (provArchived) for (const entry of provHistory.regions){
+    let st = null;
+    for (const h of entry.history){ if (h.ts <= ev.t) st = h; else break; }
+    if (!st || !st.present || /^planned$/i.test(st.planned) || /restored/i.test(st.latest)) continue;
+    for (const poly of entry.polygons)
+      L.polygon(poly, { pane:"provincePane", color:"#fca5a5", weight:1.2, dashArray:"5 4",
+        opacity:.75, fillColor:"#f87171", fillOpacity:.07 })
+        .bindPopup("<b>" + esc(entry.region) + "</b><br>" + esc(fmtNums(st.latest)) +
+          "<br><i>SaskPower, updated " + esc(st.updated) + "</i>")
+        .addTo(chronoLayer);
+  }
+  else if (provinceData) for (const o of provinceData.outages){
     if (/^planned$/i.test(o.planned) || /restored/i.test(o.latest)) continue;
     const upd = parseProvUpdated(o.updated, ev.t);
     if (upd !== null && upd > ev.t) continue;
@@ -1749,7 +1840,7 @@ function enterChrono(){
   if (map.hasLayer(provinceLayer)) map.removeLayer(provinceLayer);
   syncReportVisibility();
   if (!map.hasLayer(chronoLayer)) chronoLayer.addTo(map);
-  ensureHistory();
+  ensureHistory(); ensureProvHistory();
   renderChrono();
 }
 function exitChrono(reload = true){
