@@ -356,7 +356,7 @@ const PAGE = `<!doctype html>
            padding:1.2rem; width:min(480px, calc(100vw - 32px)); box-shadow:0 24px 80px rgba(0,0,0,.7); }
   dialog::backdrop { background:rgba(0,0,0,.6); backdrop-filter:blur(3px); }
   dialog h2 { margin:0 0 .8rem; font-size:1.1rem; }
-  #reset-toast { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(30dvh + 18px); z-index:1100;
+  #reset-toast { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(30dvh + 72px); z-index:1100;
     background:rgba(22,28,38,.88); backdrop-filter:blur(14px); color:var(--text);
     border:1px solid rgba(255,255,255,.14); border-radius:999px; padding:.55rem 1.1rem;
     box-shadow:0 10px 34px rgba(0,0,0,.55); font-weight:600; }
@@ -392,6 +392,14 @@ const PAGE = `<!doctype html>
     border:1px solid rgba(255,255,255,.14); border-radius:999px; padding:.6rem 1.2rem; font-weight:600;
     opacity:0; pointer-events:none; transition:all .3s ease; white-space:nowrap; }
   #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+  #playbar { position:absolute; left:12px; right:12px; bottom:calc(30dvh + 14px); z-index:900;
+    display:flex; align-items:center; gap:.6rem; background:rgba(22,28,38,.85); backdrop-filter:blur(14px);
+    border:1px solid rgba(255,255,255,.12); border-radius:999px; padding:.45rem .9rem; }
+  #playbar[hidden] { display:none; }
+  #play-btn { border:none; background:transparent; color:var(--text); font-size:1rem; min-height:0; }
+  #play-range { flex:1; accent-color:#f87171; }
+  #play-label { font-size:.78rem; color:var(--dim); white-space:nowrap; }
+  @media (min-width:761px){ #playbar { left:372px; bottom:18px; } }
   .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:.5rem; }
   .leaflet-top.leaflet-right { z-index:500; }
   #addr-result { width:100%; font-size:.88rem; color:var(--dim); }
@@ -501,6 +509,11 @@ const PAGE = `<!doctype html>
 </div>
 <button id="reset-toast" type="button" hidden>⌖ Back to outages</button>
 <main>
+  <div id="playbar" hidden>
+    <button id="play-btn" type="button" aria-label="Play timeline">▶</button>
+    <input id="play-range" type="range" min="0" max="100" value="100" aria-label="Timeline">
+    <span id="play-label"></span>
+  </div>
   <div id="sheet"><div id="handle" role="button" aria-label="Resize outage list" tabindex="0"></div><section id="list" aria-label="Outage list"></section></div>
   <section id="map" aria-label="Outage map"></section>
 </main>
@@ -616,6 +629,7 @@ async function load(){
   }
   if (!fittedOnce && cases.length){ fittedOnce = true; fitToOutages(); }
   if (heatOn) renderHeat();
+  buildTimeline();
 }
 function fitToOutages(){
   const bounds = [];
@@ -817,6 +831,40 @@ function showToast(msg){
   t.textContent = msg; t.className = "show";
   clearTimeout(t._h); t._h = setTimeout(() => t.className = "", 4000);
 }
+let timeline = [], playTimer = null;
+function buildTimeline(){
+  timeline = [];
+  for (const c of (lastCases||[])){
+    const t = Date.parse(c.outTime);
+    if (Number.isFinite(t)) timeline.push({ t, c, kind:"out" });
+  }
+  timeline.sort((a,b)=>a.t-b.t);
+  const bar = document.getElementById("playbar");
+  bar.hidden = timeline.length < 2 || document.getElementById("sheet").classList.contains("collapsed");
+  const range = document.getElementById("play-range");
+  range.max = Math.max(0, timeline.length-1); range.value = range.max;
+  updatePlayLabel();
+}
+function updatePlayLabel(){
+  const i = +document.getElementById("play-range").value;
+  const ev = timeline[i];
+  document.getElementById("play-label").textContent = ev
+    ? new Date(ev.t).toLocaleTimeString("en-CA",{hour:"numeric",minute:"2-digit"}) : "";
+  document.querySelectorAll(".card").forEach((el,j)=>el.classList.toggle("active", j===i));
+  if (ev){ const sh = shapes.get(ev.c.serial); if (sh && sh.getBounds) map.flyToBounds(sh.getBounds(), {padding:[30,30]}); }
+}
+document.getElementById("play-range").addEventListener("input", updatePlayLabel);
+document.getElementById("play-btn").onclick = (e) => {
+  if (playTimer){ clearInterval(playTimer); playTimer = null; e.currentTarget.textContent = "▶"; return; }
+  e.currentTarget.textContent = "⏸";
+  const range = document.getElementById("play-range");
+  if (+range.value >= +range.max) range.value = 0;
+  playTimer = setInterval(() => {
+    range.value = +range.value + 1; updatePlayLabel();
+    if (+range.value >= +range.max){ clearInterval(playTimer); playTimer = null;
+      document.getElementById("play-btn").textContent = "▶"; }
+  }, 1400);
+};
 function tickUpdated(){
   if (!window._fetchedAt) return;
   const s = Math.max(0, Math.round((Date.now()-window._fetchedAt)/1000));
