@@ -16,8 +16,9 @@ function decodeEntities(s) {
     .replace(/&amp;/g, "&");
 }
 
+const _fieldRe = {};
 function field(block, tag) {
-  const m = block.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`));
+  const m = block.match(_fieldRe[tag] || (_fieldRe[tag] = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`)));
   return m ? decodeEntities(m[1].trim()) : "";
 }
 
@@ -398,7 +399,7 @@ async function history(env, serial, serials) {
       const e = await env.REPORTS.get("case:" + id, "json");
       if (e && Array.isArray(e.history)) out[id] = e.history;
     }));
-    return json({ histories: out });
+    return new Response(JSON.stringify({ histories: out }), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=30, s-maxage=60, stale-while-revalidate=120" } });
   }
   const entry = await env.REPORTS.get("case:" + serial.slice(0,32), "json");
   if (!entry) return json({ error: "no history yet (archiving started recently)" }, 404);
@@ -2076,7 +2077,7 @@ function tickUpdated(){
   const t = s < 60 ? s + "s ago" : Math.floor(s/60) + "m ago";
   const el = document.getElementById("updated"); if (el.textContent !== t) el.textContent = t;
 }
-setInterval(tickUpdated, 1000);
+setInterval(() => { if (!document.hidden) tickUpdated(); }, 1000);
 load();
 loadReports();
 loadProvince().catch(()=>{});
