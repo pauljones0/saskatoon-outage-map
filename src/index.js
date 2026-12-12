@@ -361,7 +361,7 @@ const PAGE = `<!doctype html>
 <meta property="og:type" content="website">
 <meta property="og:title" content="Saskatchewan Outages — is your power out?">
 <meta property="og:description" content="Check your address, see who is still out, and report power on or off. A clearer map of the City of Saskatoon's outage data.">
-<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://pauljones0.uk/outages/og.jpg">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://example.com/outages/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Saskatchewan Outages — is your power out?">
 <meta name="twitter:description" content="Check your address, see who is still out, and report power on or off.">
@@ -479,7 +479,14 @@ const PAGE = `<!doctype html>
     border:1px solid rgba(255,255,255,.12); border-radius:999px; padding:.45rem .9rem; }
   #playbar[hidden] { display:none; }
   #play-btn { border:none; background:transparent; color:var(--text); font-size:1rem; min-height:0; }
-  #play-range { flex:1; accent-color:#f87171; }
+  .play-nav { border:none; background:transparent; color:var(--text); min-height:36px; min-width:32px;
+    padding:0 .15rem; display:flex; align-items:center; justify-content:center; cursor:pointer; }
+  .play-nav:disabled { opacity:.3; cursor:default; }
+  #play-live { border:1px solid rgba(74,222,128,.55); background:rgba(74,222,128,.16); color:#4ade80;
+    border-radius:999px; padding:.25rem .65rem; font-size:.75rem; font-weight:700; min-height:32px;
+    white-space:nowrap; cursor:pointer; }
+  #play-live[hidden] { display:none; }
+  #play-range { flex:1; min-width:36px; accent-color:#f87171; }
   #play-label { font-size:.78rem; color:var(--dim); white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
   @media (min-width:761px){ #playbar { left:372px; bottom:18px; } }
   .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:.5rem; }
@@ -505,6 +512,15 @@ const PAGE = `<!doctype html>
   .legend { background:rgba(18,22,30,.92); border:1px solid var(--line); border-radius:10px;
             padding:.55rem .8rem; font-size:.8rem; line-height:1.7; color:var(--text); }
   .legend i { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:.45rem; vertical-align:-1px; }
+  #legend-btn { display:none; position:absolute; top:64px; left:12px; z-index:950; align-items:center; gap:.35rem;
+    background:rgba(22,28,38,.85); backdrop-filter:blur(14px); color:var(--text);
+    border:1px solid rgba(255,255,255,.14); border-radius:999px; padding:.4rem .8rem;
+    font-size:.82rem; font-weight:600; min-height:36px; cursor:pointer; }
+  #legend-panel { display:none; position:absolute; top:108px; left:12px; z-index:950; max-width:min(240px,calc(100vw - 24px));
+    background:rgba(18,22,30,.94); backdrop-filter:blur(14px); border:1px solid var(--line);
+    border-radius:12px; padding:.6rem .85rem; font-size:.83rem; line-height:1.75; color:var(--text);
+    box-shadow:0 8px 28px rgba(0,0,0,.5); }
+  #legend-panel i { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:.45rem; vertical-align:-1px; }
   .leaflet-popup-content { font:14px/1.5 system-ui,sans-serif; }
   @media (max-width:760px) {
     header { padding:.5rem .8rem; gap:.2rem .9rem; }
@@ -538,6 +554,10 @@ const PAGE = `<!doctype html>
     #list::before { content:""; display:block; width:44px; height:5px; border-radius:999px;
             background:#3a4658; margin:.5rem auto .2rem; position:sticky; top:.5rem; z-index:2; }
     .legend { display:none; }
+    #playbar { gap:.25rem; padding:.35rem .55rem; left:8px; right:8px; }
+    #play-label { font-size:.7rem; max-width:96px; }
+    #legend-btn { display:flex; }
+    #legend-panel.open { display:block; }
     .card { padding:.6rem .8rem; }
     footer { font-size:.72rem; }
   }
@@ -591,10 +611,15 @@ const PAGE = `<!doctype html>
 <button id="reset-toast" type="button" hidden>⌖ Back to outages</button>
 <main>
   <div id="playbar" hidden>
+    <button id="play-prev" class="play-nav" type="button" aria-label="Previous change"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h2.5v14H6zM20 5v14L9.5 12z"/></svg></button>
     <button id="play-btn" type="button" aria-label="Play timeline"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></button>
+    <button id="play-next" class="play-nav" type="button" aria-label="Next change"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.5 5H18v14h-2.5zM4 5v14l10.5-7z"/></svg></button>
     <input id="play-range" type="range" min="0" max="100" value="100" aria-label="Timeline">
     <span id="play-label"></span>
+    <button id="play-live" type="button" hidden>● Back to live</button>
   </div>
+  <button id="legend-btn" type="button" aria-expanded="false" aria-controls="legend-panel">Legend</button>
+  <div id="legend-panel" role="note" aria-label="Map legend"></div>
   <div id="sheet"><div id="handle" role="button" aria-label="Resize outage list" tabindex="0"></div><section id="list" aria-label="Outage list"></section></div>
   <section id="map" aria-label="Outage map"></section>
 </main>
@@ -611,11 +636,40 @@ L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_D
 L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
   { maxZoom:16 }).addTo(map);
 const legend = L.control({ position:"bottomright" });
+const LEGEND_HTML = '<i style="background:#f87171"></i>Still out<br><i style="background:#4ade80"></i>Restored (0 out)<br>' +
+  '<i style="background:#fbbf24"></i>Planned / scheduled<br>' +
+  '<i style="background:rgba(252,165,165,.25);border:1px dashed #fca5a5"></i>SaskPower area<br>' +
+  '<i style="background:#60a5fa"></i>SaskPower planned<br><i style="background:#c084fc"></i>Unverified';
 legend.onAdd = () => { const d = L.DomUtil.create("div","legend");
-  d.innerHTML = '<i style="background:#f87171"></i>Still out<br><i style="background:#4ade80"></i>Restored (0 out)<br>' +
-    '<i style="background:#fbbf24"></i>Planned / scheduled<br><i style="background:#60a5fa"></i>SaskPower planned<br><i style="background:#c084fc"></i>Unverified';
+  d.innerHTML = LEGEND_HTML;
   return d; };
 legend.addTo(map);
+// Mobile legend: chip over the map (top-left), panel below it — reachable
+// without opening the drawer that buries the bottom-right control.
+const legendBtn = document.getElementById("legend-btn");
+const legendPanel = document.getElementById("legend-panel");
+legendPanel.innerHTML = LEGEND_HTML;
+legendBtn.onclick = (e) => {
+  e.stopPropagation();
+  const open = legendPanel.classList.toggle("open");
+  legendBtn.setAttribute("aria-expanded", String(open));
+};
+document.addEventListener("click", (e) => {
+  if (legendPanel.classList.contains("open") && !legendPanel.contains(e.target)){
+    legendPanel.classList.remove("open");
+    legendBtn.setAttribute("aria-expanded", "false");
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && legendPanel.classList.contains("open")){
+    legendPanel.classList.remove("open");
+    legendBtn.setAttribute("aria-expanded", "false");
+  }
+});
+// SaskPower areas render in their own pane UNDER the city polygons
+// (overlayPane is z400), so overlaps read as a pale wash, not double-red.
+map.createPane("provincePane");
+map.getPane("provincePane").style.zIndex = 350;
 
 let layer = L.layerGroup().addTo(map);
 let mode = "current", shapes = new Map(), lastCases = [], fittedOnce = false;
@@ -677,7 +731,8 @@ async function loadProvince(fly){
     const planned = /^planned$/i.test(o.planned);
     if (mode === "scheduled" ? !planned : planned) continue;
     for (const poly of o.polygons){
-    L.polygon(poly, { color: planned ? "#60a5fa" : "#f87171", weight:1.5, fillColor: planned ? "#60a5fa" : "#f87171", fillOpacity:.25 })
+    L.polygon(poly, { pane:"provincePane", color: planned ? "#93c5fd" : "#fca5a5", weight:1.2,
+      dashArray:"5 4", opacity:.75, fillColor: planned ? "#60a5fa" : "#f87171", fillOpacity: planned ? .10 : .07 })
       .bindPopup("<b>" + esc(o.region) + "</b><br>" + esc(o.latest) + "<br><i>SaskPower, updated " + esc(o.updated) + "</i>")
       .addTo(provinceLayer);
     bounds.push(...poly);
@@ -988,7 +1043,12 @@ function updatePlayLabel(moveCam){
       (ev.kind === "restored" ? " · restored" : " · " + ev.c.curCust.toLocaleString() + " out")
     : "";
   document.querySelectorAll(".card").forEach(el=>el.classList.toggle("active", ev && el.dataset.serial===ev.c.serial));
-  
+  // Prev/next disable at the ends; the live chip appears only when the
+  // playhead is parked in the past.
+  const range = document.getElementById("play-range");
+  document.getElementById("play-prev").disabled = i <= 0;
+  document.getElementById("play-next").disabled = i >= +range.max;
+  document.getElementById("play-live").hidden = i >= +range.max;
 }
 // Scrubbing updates label/highlight per pixel; the camera moves once, on release.
 document.getElementById("play-range").addEventListener("input", () => updatePlayLabel(false));
@@ -1013,6 +1073,24 @@ document.getElementById("list").addEventListener("scroll", () => {
       if (sh.setStyle) sh.setStyle({ weight: serial === best.dataset.serial ? 5 : 2.5 });
   });
 }, { passive:true });
+function stopPlayback(){
+  if (playTimer){ clearInterval(playTimer); playTimer = null;
+    document.getElementById("play-btn").innerHTML = PLAY_SVG; }
+}
+function stepTimeline(delta){
+  stopPlayback();
+  const range = document.getElementById("play-range");
+  range.value = Math.max(0, Math.min(+range.max, +range.value + delta));
+  updatePlayLabel(false);
+}
+document.getElementById("play-prev").onclick = () => stepTimeline(-1);
+document.getElementById("play-next").onclick = () => stepTimeline(1);
+document.getElementById("play-live").onclick = () => {
+  stopPlayback();
+  const range = document.getElementById("play-range");
+  range.value = range.max;
+  updatePlayLabel(false);
+};
 document.getElementById("play-btn").onclick = (e) => {
   if (playTimer){ clearInterval(playTimer); playTimer = null; e.currentTarget.innerHTML = PLAY_SVG; return; }
   e.currentTarget.innerHTML = PAUSE_SVG;
