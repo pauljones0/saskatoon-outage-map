@@ -86,16 +86,37 @@ async function api(mode) {
   const body = JSON.stringify({
     mode,
     fetchedAt: new Date().toISOString(),
-    totals: {
-      outages: cases.length,
-      customersAffected: cases.reduce((a, c) => a + c.initCust, 0),
-      customersStillOut: cases.reduce((a, c) => a + c.curCust, 0),
-    },
+    totals: totalsOf(cases, mode),
     cases,
   });
   const headers = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=0, s-maxage=45" };
   _memo["api:"+mode] = { ts: Date.now(), body, headers };
   return new Response(body, { headers });
+}
+
+// Header counters, split by question (kimi+vibe consensus):
+// outages/stillOut = live only, decrement the moment curCust hits 0, so the
+// header matches the red areas/cards on screen. affected = storm scale:
+// active cases plus restored within 6h of restoring, then it ages out and
+// resets overnight instead of claiming yesterday's storm all day. Scheduled
+// keeps plain feed totals. SaskPower stays separate (no customer counts).
+function totalsOf(cases, mode) {
+  if (mode === "scheduled") return {
+    outages: cases.length,
+    customersAffected: cases.reduce((a, c) => a + c.initCust, 0),
+    customersStillOut: cases.reduce((a, c) => a + c.curCust, 0),
+  };
+  const now = Date.now();
+  const recent = (c) => {
+    if (c.curCust > 0) return true;
+    const rt = parseOutTime(c.restoreTime) ?? parseOutTime(c.outTime);
+    return rt !== null && now - rt < 6 * 3600000;
+  };
+  return {
+    outages: cases.filter(c => c.curCust > 0).length,
+    customersAffected: cases.filter(recent).reduce((a, c) => a + c.initCust, 0),
+    customersStillOut: cases.reduce((a, c) => a + c.curCust, 0),
+  };
 }
 
 async function parcels(mode, serial) {
@@ -552,20 +573,36 @@ const PAGE = `<!doctype html>
     border:1px solid rgba(255,255,255,.14); border-radius:16px; padding:.6rem 1rem; font-weight:600;
     opacity:0; pointer-events:none; transition:all .3s ease; white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
   #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
-  #playbar { position:absolute; z-index:950; left:12px; right:12px; bottom:calc(30dvh + 14px); z-index:900;
-    display:flex; align-items:center; gap:.6rem; background:rgba(22,28,38,.85); backdrop-filter:blur(14px);
-    border:1px solid rgba(255,255,255,.12); border-radius:999px; padding:.45rem .9rem; }
+  #playbar { position:absolute; left:12px; right:12px; bottom:calc(30dvh + 14px); z-index:900;
+    display:grid; grid-template-columns:40px 40px 40px 1fr auto;
+    grid-template-areas:"prev play next track live" "label label label label label";
+    align-items:center; gap:0 .25rem; background:rgba(18,22,30,.94); backdrop-filter:blur(14px);
+    border:1px solid rgba(255,255,255,.12); border-radius:18px; padding:.3rem .6rem .35rem;
+    box-shadow:0 8px 28px rgba(0,0,0,.45); }
   #playbar[hidden] { display:none; }
-  #play-btn { border:none; background:transparent; color:var(--text); font-size:1rem; min-height:0; }
-  .play-nav { border:none; background:transparent; color:var(--text); min-height:36px; min-width:32px;
-    padding:0 .15rem; display:flex; align-items:center; justify-content:center; cursor:pointer; }
+  #play-prev { grid-area:prev; } #play-btn { grid-area:play; } #play-next { grid-area:next; }
+  #play-btn, .play-nav { border:none; background:transparent; color:var(--text); width:40px; height:40px;
+    min-height:40px; padding:0; display:flex; align-items:center; justify-content:center; cursor:pointer;
+    border-radius:10px; -webkit-tap-highlight-color:transparent; }
+  #play-btn:active, .play-nav:active { background:rgba(255,255,255,.08); }
   .play-nav:disabled { opacity:.3; cursor:default; }
-  #play-live { border:1px solid rgba(74,222,128,.55); background:rgba(74,222,128,.16); color:#4ade80;
+  #play-live { grid-area:live; border:1px solid rgba(74,222,128,.55); background:rgba(74,222,128,.16); color:#4ade80;
     border-radius:999px; padding:.25rem .65rem; font-size:.75rem; font-weight:700; min-height:32px;
     white-space:nowrap; cursor:pointer; }
-  #play-live[hidden] { display:none; }
-  #play-range { flex:1; min-width:36px; accent-color:#f87171; }
-  #play-label { font-size:.78rem; color:var(--dim); white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
+  #play-live.scrubbed { border-color:rgba(248,113,113,.6); background:rgba(248,113,113,.16); color:#f87171; }
+  #play-range { grid-area:track; width:100%; min-width:0; height:40px; margin:0; padding:0;
+    -webkit-appearance:none; appearance:none; background:transparent; cursor:pointer; }
+  #play-range::-webkit-slider-runnable-track { height:4px; border-radius:2px;
+    background:linear-gradient(to right,#e6edf3 0 var(--pct,100%),#333d4d var(--pct,100%) 100%); }
+  #play-range::-webkit-slider-thumb { -webkit-appearance:none; width:22px; height:22px; margin-top:-9px;
+    border-radius:50%; background:#fff; border:none; box-shadow:0 1px 5px rgba(0,0,0,.6); }
+  #play-range::-moz-range-track { height:4px; border-radius:2px; background:#333d4d; }
+  #play-range::-moz-range-progress { height:4px; border-radius:2px; background:#e6edf3; }
+  #play-range::-moz-range-thumb { width:22px; height:22px; border:none; border-radius:50%; background:#fff;
+    box-shadow:0 1px 5px rgba(0,0,0,.6); }
+  #play-label { grid-area:label; min-height:16px; font-size:.72rem; line-height:16px; color:#aeb6c2;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:center;
+    font-variant-numeric:tabular-nums; }
   @media (min-width:761px){ #playbar { left:372px; bottom:18px; } .seg { left:372px; } }
   .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:.5rem; }
   .c-f87171 { background:#f87171; } .c-4ade80 { background:#4ade80; } .c-60a5fa { background:#60a5fa; } .c-fbbf24 { background:#fbbf24; } .c-c084fc { background:#c084fc; }
@@ -658,8 +695,7 @@ const PAGE = `<!doctype html>
     #list::before { content:""; display:block; width:44px; height:5px; border-radius:999px;
             background:#3a4658; margin:.5rem auto .2rem; position:sticky; top:.5rem; z-index:2; }
     .legend { display:none; }
-    #playbar { gap:.25rem; padding:.35rem .55rem; left:8px; right:8px; }
-    #play-label { font-size:.68rem; white-space:nowrap; }
+    #playbar { left:8px; right:8px; }
     #legend-btn { display:flex; }
     #legend-panel.open { display:block; }
     .card { padding:.6rem .8rem; }
@@ -903,6 +939,13 @@ function feederOf(c){ return (c.desc || "").split("_")[0] || "Unknown area"; }
 function isOut(c){ return c.curCust > 0; }
 function polyOf(c){ return (c.polygons && c.polygons[0]) || c.polygon || []; }
 function ringPairs(c){ return (c.polygons||[]).map((ring,i)=>({ ring, t:String((c.types||[])[i] ?? "") })).filter(p=>p.ring.length>=3); }
+// Same winding for every ring, else nonzero fill cancels overlaps into holes.
+function normRing(ring){
+  let a = 0;
+  for (let i=0, j=ring.length-1; i<ring.length; j=i++)
+    a += (ring[j][1] + ring[i][1]) * (ring[j][0] - ring[i][0]);
+  return a > 0 ? [...ring].reverse() : ring;
+}
 // Current view = current state only: TYPE=1 rings are the restored portion of
 // a partially-restored case (changed green); they belong to the chronological
 // view only, never Current. Fall back to all rings if no still-out ring exists.
@@ -1006,6 +1049,26 @@ async function loadInner(){
   const cases = [...shown].sort((a,b)=> mode === "scheduled" ? (parseCityTime(a.outTime)-parseCityTime(b.outTime)) : (changedAt(b)-changedAt(a) || b.curCust-a.curCust));
   layer.clearLayers(); shapes.clear();
   if (!chronoActive && !map.hasLayer(layer)) layer.addTo(map);
+  // Live-view unification: one flat-fill path per colour bucket (all rings
+  // as subpaths, winding normalised) so overlaps never double-darken and
+  // internal borders vanish. Per-case rings below become invisible
+  // hit/highlight layers, so popups and drawer sync are untouched.
+  // Chronological view stays per-case (red/green/pocket states matter).
+  const unifyLive = mode === "current" && !chronoActive;
+  if (unifyLive){
+    const buckets = new Map();
+    for (const c of cases) for (const {ring,t} of ringPairs(c)){
+      if (t === "1" && c.curCust > 0) continue; // restored pocket: timeline only
+      const rc = t === "1" ? "#4ade80" : t === "2" ? "#f87171" : colorOf(c);
+      const rout = t === "2" ? true : t === "1" ? false : isOut(c);
+      const key = rc + "|" + (rout ? .32 : .10);
+      if (!buckets.has(key)) buckets.set(key, { rc, op: rout ? .32 : .10, rings: [] });
+      buckets.get(key).rings.push(normRing(ring));
+    }
+    for (const b of buckets.values())
+      L.polygon(b.rings, { renderer: L.svg(), stroke:false, fillColor:b.rc,
+        fillOpacity:b.op, fillRule:"nonzero", interactive:false }).addTo(layer);
+  }
   const list = document.getElementById("list");
   const savedScroll = list.scrollTop;
   list.innerHTML = cases.length ? "" : '<div class="empty">' + (mode === "scheduled" ? "No scheduled outages." : "No outages right now. 🎉") + '</div>';
@@ -1030,11 +1093,14 @@ async function loadInner(){
       pairs.forEach(({ring,t})=>{
         const rc = t === "1" ? "#4ade80" : t === "2" ? "#f87171" : color;
         const rout = t === "2" ? true : t === "1" ? false : out;
-        L.polygon(ring, { color: rc, weight: rout?2.5:1.5, fillColor: rc,
-          fillOpacity: rout?0.32:0.10, opacity: rout?0.95:0.55 }).addTo(shape);
+        L.polygon(ring, unifyLive
+          ? { stroke:false, color: rc, weight:3, fillColor: rc, fillOpacity:0.001, opacity:0.95 }
+          : { color: rc, weight: rout?2.5:1.5, fillColor: rc,
+              fillOpacity: rout?0.32:0.10, opacity: rout?0.95:0.55 }).addTo(shape);
       });
       shape.getBounds = () => L.latLngBounds(pairs.map(p=>p.ring).flat());
-      shape.setStyle = (st) => shape.eachLayer(l=>l.setStyle && l.setStyle(st));
+      shape.setStyle = (st) => shape.eachLayer(l => l.setStyle && l.setStyle(
+        unifyLive ? { stroke: (st.weight || 0) >= 5, weight:3 } : st));
       shape.openPopup = () => { const f = shape.getLayers()[0]; if (f) f.openPopup(); };
       shape.bindPopup = (p) => { shape.eachLayer(l=>l.bindPopup(p)); return shape; };
       shape.on = (ev, fn) => { shape.eachLayer(l=>l.on(ev, fn)); return shape; };
@@ -1566,6 +1632,17 @@ function stateAt(c, t){
         : c.status === "unverified" ? "#c084fc" : "#f87171" };
   });
 }
+// "Dec 11 21:26" in Regina time (UTC-6) -> epoch ms, year from playhead.
+function parseProvUpdated(s, refT){
+  const m = /^([A-Z][a-z]{2}) (\\d{1,2}) (\\d{1,2}):(\\d{2})$/.exec(String(s || "").trim());
+  if (!m) return null;
+  const mon = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"].indexOf(m[1]);
+  if (mon < 0) return null;
+  const year = new Date(refT).getUTCFullYear();
+  let t = Date.UTC(year, mon, +m[2], +m[3] + 6, +m[4]);
+  if (t - refT > 86400000 * 180) t = Date.UTC(year - 1, mon, +m[2], +m[3] + 6, +m[4]);
+  return t;
+}
 function renderChrono(){
   const ev = timeline[+document.getElementById("play-range").value];
   chronoLayer.clearLayers();
@@ -1573,6 +1650,20 @@ function renderChrono(){
   refreshChronoCards(ev.t);
   const when = new Date(ev.t).toLocaleString("en-CA",
     { timeZone:"America/Regina", month:"short", day:"numeric", hour:"numeric", minute:"2-digit" });
+  // SaskPower has no history feed, only per-area "updated": show areas
+  // already reported by the playhead, never forward-fill today's areas
+  // into the past. Popup carries the updated stamp so it stays honest.
+  if (provinceData) for (const o of provinceData.outages){
+    if (/^planned$/i.test(o.planned) || /restored/i.test(o.latest)) continue;
+    const upd = parseProvUpdated(o.updated, ev.t);
+    if (upd !== null && upd > ev.t) continue;
+    for (const poly of o.polygons)
+      L.polygon(poly, { pane:"provincePane", color:"#fca5a5", weight:1.2, dashArray:"5 4",
+        opacity:.75, fillColor:"#f87171", fillOpacity:.07 })
+        .bindPopup("<b>" + esc(o.region) + "</b><br>" + esc(fmtNums(o.latest)) +
+          "<br><i>SaskPower, updated " + esc(o.updated) + "</i>")
+        .addTo(chronoLayer);
+  }
   for (const c of (lastCases||[])){
     const st = stateAt(c, ev.t);
     if (!st) continue;
@@ -1641,14 +1732,27 @@ function followPlayheadCard(ev){
   if (Date.now() - lastManualListScroll < 2500) return;
   scrollCardIntoList(card);
 }
+function playTime(ts){
+  const tz = "America/Regina", d = new Date(ts);
+  const day = d.toLocaleDateString("en-CA", { timeZone:tz, month:"short", day:"numeric" });
+  const today = new Date().toLocaleDateString("en-CA", { timeZone:tz, month:"short", day:"numeric" });
+  const hm = d.toLocaleTimeString("en-CA", { timeZone:tz, hour:"numeric", minute:"2-digit" })
+    .replace(" p.m.", "p").replace(" a.m.", "a");
+  return (day === today ? "" : day + " ") + hm;
+}
 function updatePlayLabel(){
   const range = document.getElementById("play-range");
   const i = +range.value;
   const ev = timeline[i];
-  document.getElementById("play-label").textContent = !chronoActive ? ""
-    : ev ? new Date(ev.t).toLocaleString("en-CA",{timeZone:"America/Regina",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}) +
-        (ev.kind === "restored" ? " · restored" : " · " + (ev.count ?? ev.c.curCust).toLocaleString() + " out")
-    : "";
+  const lbl = document.getElementById("play-label");
+  if (!chronoActive){
+    lbl.textContent = timeline.length
+      ? playTime(timeline[0].t) + " – now" : "";
+  } else if (ev){
+    lbl.textContent = playTime(ev.t) +
+      (ev.kind === "restored" ? " · restored" : " · " + (ev.count ?? ev.c.curCust).toLocaleString() + " out");
+  } else lbl.textContent = "";
+  range.style.setProperty("--pct", (+range.max ? (+range.value / +range.max * 100) : 100) + "%");
   document.querySelectorAll(".card").forEach(el =>
     el.classList.toggle("active", chronoActive && !!ev && el.dataset.serial === ev.c.serial));
   followPlayheadCard(ev);
@@ -1656,12 +1760,23 @@ function updatePlayLabel(){
   document.getElementById("play-next").disabled = i >= +range.max;
   // Back-to-live shows whenever the chronological view is on screen, even at
   // the final change, so the last restored state can be seen before exiting.
-  const lv=document.getElementById("play-live"); lv.style.color=chronoActive?"#f87171":"#4ade80"; lv.style.borderColor=chronoActive?"rgba(248,113,113,.55)":"rgba(74,222,128,.55)"; lv.style.background=chronoActive?"rgba(248,113,113,.16)":"rgba(74,222,128,.16)";
+  const lv = document.getElementById("play-live");
+  lv.classList.toggle("scrubbed", chronoActive);
+  lv.textContent = chronoActive ? "↺ Live" : "● Live";
+  lv.setAttribute("aria-label", chronoActive ? "Back to live" : "Live");
   if (chronoActive) renderChrono();
 }
 // Scrubbing enters the chronological view; the camera never moves.
-document.getElementById("play-range").addEventListener("input", () => { enterChrono(); updatePlayLabel(); });
-document.getElementById("play-range").addEventListener("change", () => { enterChrono(); updatePlayLabel(); });
+// Coalesce to one render per frame: rebuilding every polygon at input-event
+// rate is what made scrubbing feel (and look) rough.
+let scrubRaf = 0;
+const onScrub = () => {
+  enterChrono();
+  if (scrubRaf) return;
+  scrubRaf = requestAnimationFrame(() => { scrubRaf = 0; updatePlayLabel(); });
+};
+document.getElementById("play-range").addEventListener("input", onScrub);
+document.getElementById("play-range").addEventListener("change", onScrub);
 // Scrolling the drawer highlights the polygon for the card at the top:
 // swipe through the list, swipe through the outages in time order.
 let listScrollRaf = null;
