@@ -2104,11 +2104,12 @@ document.getElementById("addr-locate").onclick = () => {
     addrInput.focus(); return;
   }
   btn.classList.add("busy");
+  setVerdict("info", "Getting your location…");
   navigator.geolocation.getCurrentPosition(async (pos) => {
     btn.classList.remove("busy");
     const { latitude: lat, longitude: lng, accuracy } = pos.coords;
-    checkedPoint = { lat, lng }; checkedQuery = ""; checkedLabel = "";
-    addrInput.value = ""; addrClear.hidden = true; hideSuggest();
+    checkedPoint = { lat, lng }; checkedQuery = "Your location"; checkedLabel = "";
+    addrInput.value = "Your location"; addrClear.hidden = false; hideSuggest();
     syncReportVisibility();
     document.getElementById("report-note").textContent = "Reporting for: your location";
     markPoint(lat, lng, accuracy);
@@ -2118,7 +2119,7 @@ document.getElementById("addr-locate").onclick = () => {
       const r = await fetch("/outages/geocode?lat=" + lat + "&lng=" + lng);
       const d = await r.json();
       if (d.display_name && checkedPoint && checkedPoint.lat === lat && checkedPoint.lng === lng
-          && !addrInput.value.trim()){
+          && (addrInput.value.trim() === checkedQuery)){
         const short = d.display_name.split(",").slice(0,2).join(",").trim();
         addrInput.value = short; addrClear.hidden = false;
         checkedQuery = short; checkedLabel = short;
@@ -2131,12 +2132,12 @@ document.getElementById("addr-locate").onclick = () => {
     clearChecked(false);
     setVerdict("warn", "Location blocked — type your address");
     addrInput.focus();
-  }, { enableHighAccuracy:true, timeout:10000 });
+  }, { enableHighAccuracy:false, timeout:8000, maximumAge:60000 });
 };
 map.on("contextmenu", async (e) => {
   const { lat, lng } = e.latlng;
-  checkedPoint = { lat, lng }; checkedQuery = ""; checkedLabel = "";
-  addrInput.value = ""; addrClear.hidden = true; hideSuggest();
+  checkedPoint = { lat, lng }; checkedQuery = "Dropped pin"; checkedLabel = "";
+  addrInput.value = "Dropped pin"; addrClear.hidden = false; hideSuggest();
   syncReportVisibility();
   document.getElementById("report-note").textContent = "Reporting for: dropped pin";
   markPoint(lat, lng);
