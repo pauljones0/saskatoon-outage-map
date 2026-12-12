@@ -350,7 +350,7 @@ const PAGE = `<!doctype html>
 <meta property="og:type" content="website">
 <meta property="og:title" content="Saskatchewan Outages — is your power out?">
 <meta property="og:description" content="Check your address, see who is still out, and report power on or off. A clearer map of the City of Saskatoon's outage data.">
-<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://example.com/outages/og.jpg">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://pauljones0.uk/outages/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Saskatchewan Outages — is your power out?">
 <meta name="twitter:description" content="Check your address, see who is still out, and report power on or off.">
@@ -543,7 +543,6 @@ const PAGE = `<!doctype html>
     <div class="stat hot"><b id="s-still">–</b> <span>still out</span></div>
     <div class="stat"><b id="s-affected">–</b> <span>affected</span></div>
   </div>
-  <div id="verdict" role="status"></div>
   <div class="head-right"><span id="updated"></span><a href="https://github.com/pauljones0/saskatoon-outage-map" target="_blank" rel="noopener" title="Source code on GitHub" aria-label="Source code on GitHub" style="display:flex"><svg width="20" height="20" viewBox="0 0 16 16" fill="#e6edf3" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a><button id="feedback-btn" type="button" title="Suggest an improvement" aria-label="Suggest an improvement"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#e6edf3" stroke-width="2" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8z"/></svg></button><button id="auto" type="button" aria-pressed="true" title="Auto-update on — tap to pause" aria-label="Auto-update on, tap to pause"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true" style="display:block;margin:auto"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
 </header>
 <div class="toolbar">
@@ -687,9 +686,6 @@ async function loadInner(){
   document.getElementById("s-still").textContent = data.totals.customersStillOut.toLocaleString();
   document.getElementById("s-affected").textContent = data.totals.customersAffected.toLocaleString();
   const stillOut = data.totals.customersStillOut;
-  document.getElementById("verdict").textContent = stillOut > 0
-    ? stillOut.toLocaleString() + " homes in Saskatoon are without power right now. Check your address below to see if yours is one of them."
-    : "No homes in Saskatoon are reported without power right now. If yours is out, check your breaker, then report it below.";
   window._fetchedAt = Date.parse(data.fetchedAt); tickUpdated();
 
   const changedAt = (c) => {
