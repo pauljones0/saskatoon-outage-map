@@ -708,7 +708,7 @@ const PAGE = `<!doctype html>
   <h1 id="logo-title" title="Refresh"><svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="10" fill="#14532d"/><path d="M6 34 Q24 20 42 34" stroke="#fbbf24" stroke-width="3" fill="none"/><path d="M10 34v-8M18 34V22M26 34V20M34 34v-9M40 34v-6" stroke="#e6edf3" stroke-width="2"/><path d="M24 6 l3 7 h-6 z" fill="#fde68a"/><path d="M24 13v7" stroke="#fde68a" stroke-width="2"/></svg> Saskatchewan Outages</h1>
   <div class="stats">
     <div class="stat"><b id="s-outages">–</b> <span id="s-outages-l">outages</span></div>
-    <div class="stat hot"><b id="s-still">–</b> <span id="s-still-l">still out</span></div>
+    <div class="stat hot"><b id="s-still">–</b> <span id="s-still-l">without power</span></div>
     <div class="stat"><b id="s-affected">–</b> <span id="s-affected-l">affected</span></div>
   </div>
   <div class="head-right"><span id="updated"></span><a href="https://github.com/pauljones0/saskatoon-outage-map" target="_blank" rel="noopener" title="Source code on GitHub" aria-label="Source code on GitHub" class="gh-link"><svg width="20" height="20" viewBox="0 0 16 16" fill="#e6edf3" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a><button id="feedback-btn" type="button" title="Suggest an improvement" aria-label="Suggest an improvement"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#e6edf3" stroke-width="2" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8z"/></svg></button><button id="auto" type="button" aria-pressed="true" title="Auto-update on — tap to pause" aria-label="Auto-update on, tap to pause"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
@@ -956,7 +956,7 @@ function currentPairs(c){
   return cur.length ? cur : pairs;
 }
 function inCase(lat,lng,c){ return currentPairs(c).some(p=>pointInPolygon(lat,lng,p.ring)); }
-function headlinePopup(c){ return c.curCust > 0 ? c.curCust.toLocaleString() + " homes still without power" : (c.status==="scheduled"||c.status==="planned") ? "Planned outage" : "Power restored"; }
+function headlinePopup(c){ return c.curCust > 0 ? c.curCust.toLocaleString() + " homes without power" : (c.status==="scheduled"||c.status==="planned") ? "Planned outage" : "Power restored"; }
 function colorOf(c){
   if (c.status === "scheduled" || c.status === "planned") return "#fbbf24";
   if (c.status === "unverified") return "#c084fc";
@@ -1119,13 +1119,13 @@ async function loadInner(){
 
     const card = document.createElement("article");
     card.className = "card"; card.dataset.serial = c.serial; card.dataset.start = parseCityTime(c.outTime).getTime() || ""; card.style.borderLeftColor = color; if (!out && c.status !== "scheduled" && c.status !== "planned") card.style.opacity = "0.55";
-    const headline = out ? c.curCust.toLocaleString() + " homes still without power"
+    const headline = out ? c.curCust.toLocaleString() + " homes without power"
       : (c.status === "scheduled" || c.status === "planned") ? "Planned outage · " + c.initCust.toLocaleString() + " homes"
       : "Power restored";
     const isSchedCard = c.status === "scheduled" || c.status === "planned";
     const restore = c.restoreTime ? (isSchedCard ? " · ends <b>" : " · back by <b>") + fmtTime(c.restoreTime) + "</b>" : "";
     const when = isSchedCard ? 'Starts <b>' + fmtTime(c.outTime) + "</b> (" + ago(c.outTime) + ")"
-      : out ? 'Out since <b>' + fmtTime(c.outTime) + "</b> (" + ago(c.outTime) + ")"
+      : out ? 'Since <b>' + playTime(parseCityTime(c.outTime).getTime()) + "</b> · " + durShort(Date.now() - parseCityTime(c.outTime))
       : 'Was out from <b>' + fmtTime(c.outTime) + "</b>";
     card.innerHTML = '<h2><span class="dot c-' + color.slice(1) + '"></span>' + headline + "</h2>" +
       '<div class="meta">' + when + restore +
@@ -1155,7 +1155,7 @@ function updateHeaderCounts(){
   document.getElementById("s-still").textContent = sched ? prov : cityTotals.customersStillOut.toLocaleString();
   document.getElementById("s-affected").textContent = sched ? cityTotals.customersAffected.toLocaleString() : cityTotals.customersAffected.toLocaleString();
   document.getElementById("s-outages-l").textContent = sched ? "planned" : "outages";
-  document.getElementById("s-still-l").textContent = sched ? "SaskPower areas" : "still out";
+  document.getElementById("s-still-l").textContent = sched ? "SaskPower areas" : "without power";
   document.getElementById("s-affected-l").textContent = sched ? "city homes" : "affected";
   document.querySelector(".stat.hot").style.setProperty("--hot", sched ? "#60a5fa" : "#f87171");
 }
@@ -1192,12 +1192,19 @@ function appendProvinceCards(){
 // Fit only once BOTH city + province data for the CURRENT mode are in:
 // fitting mid-switch used the previous mode's province bounds (whole
 // province in Current, Saskatoon-only in Scheduled) — the framing bug.
+let firstFit = true;
 function tryFit(){
   if (fittedOnce) { updateResetToast(); return; }
   if (cityLoadedMode !== mode || provinceLoadedMode !== mode) return;
-  fittedOnce = true; fitToOutages(false);
+  fittedOnce = true;
+  // Initial view = whole map: every active polygon/case in frame, plus the
+  // visitor's cf-location point when in Saskatchewan (location informs the
+  // fit, never crops it). Cropped polygons read as a rendering bug.
+  const includeMe = firstFit && _cfInSK;
+  firstFit = false;
+  fitToOutages(false, includeMe);
 }
-function fitToOutages(full = true){
+function fitToOutages(full = true, includeMe = false){
   const cityBounds = [];
   for (const s of shapes.values()) if (s.getBounds) cityBounds.push(s.getBounds());
   const bounds = [...cityBounds];
@@ -1211,12 +1218,10 @@ function fitToOutages(full = true){
     L.latLngBounds(arr[0].getSouthWest(), arr[0].getNorthEast()));
   const b = union(bounds);
   fitBoundsCache = b;
-  // First framing in Current: the city cases, not the whole SaskPower wash
-  // (zoom 7, city polygons invisible). Back-to-outages (full) fits all.
-  if (!full && mode === "current" && cityBounds.length)
-    fitCamera(union(cityBounds), { maxZoom: 15, minZoom: 9 });
-  else
-    fitCamera(b, { maxZoom: 15, minZoom: 6 });
+  if (includeMe) b.extend([+CF_LOC.lat, +CF_LOC.lng]);
+  // Whole map: city + province together, padded for drawer/playbar so no
+  // polygon is cropped by the sheet.
+  fitCamera(b, { maxZoom: 15, minZoom: 6 });
   positionResetToast();
 }
 let fitBoundsCache = null;
@@ -1601,7 +1606,7 @@ function refreshChronoCards(t){
     } else if (count > 0){
       color = c.status === "unverified" ? "#c084fc" : "#f87171"; opacity = "";
       headline = count.toLocaleString() + " homes without power";
-      meta = 'Out since <b>' + fmtTime(c.outTime) + "</b>" +
+      meta = 'Since <b>' + playTime(parseCityTime(c.outTime).getTime()) + "</b> · " + durShort(t - parseCityTime(c.outTime)) +
         (c.initCust > count ? " · of " + c.initCust.toLocaleString() + " affected" : "") +
         (c.cause && c.cause.toLowerCase() !== "unknown" ? " · cause: " + esc(c.cause) : "");
     } else {
@@ -1731,6 +1736,13 @@ function followPlayheadCard(ev){
   lastChronoSerial = ev.c.serial;
   if (Date.now() - lastManualListScroll < 2500) return;
   scrollCardIntoList(card);
+}
+function durShort(ms){
+  const m = Math.max(0, Math.floor(ms / 60000));
+  if (m < 60) return m + " min";
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + "h";
+  return Math.floor(h / 24) + "d " + (h % 24) + "h";
 }
 function playTime(ts){
   const tz = "America/Regina", d = new Date(ts);
