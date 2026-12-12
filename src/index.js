@@ -399,7 +399,7 @@ const PAGE = `<!doctype html>
 <meta property="og:type" content="website">
 <meta property="og:title" content="Saskatchewan Outages — is your power out?">
 <meta property="og:description" content="Check your address, see who is still out, and report power on or off. A clearer map of the City of Saskatoon's outage data.">
-<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://example.com/outages/og.jpg">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://pauljones0.uk/outages/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Saskatchewan Outages — is your power out?">
 <meta name="twitter:description" content="Check your address, see who is still out, and report power on or off.">
@@ -528,7 +528,7 @@ const PAGE = `<!doctype html>
   #play-label { font-size:.78rem; color:var(--dim); white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
   @media (min-width:761px){ #playbar { left:372px; bottom:18px; } }
   .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:.5rem; }
-  .c-f87171 { background:#f87171; } .c-4ade80 { background:#4ade80; }
+  .c-f87171 { background:#f87171; } .c-4ade80 { background:#4ade80; } .c-60a5fa { background:#60a5fa; } .c-fbbf24 { background:#fbbf24; } .c-c084fc { background:#c084fc; }
   .c-fbbf24 { background:#fbbf24; } .c-c084fc { background:#c084fc; }
   .sw-out { background:#f87171; } .sw-back { background:#4ade80; }
   .sw-plan { background:#fbbf24; } .sw-prov { background:rgba(252,165,165,.25); border:1px dashed #fca5a5; }
@@ -612,9 +612,9 @@ const PAGE = `<!doctype html>
 <header>
   <h1 id="logo-title" title="Refresh"><svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="10" fill="#14532d"/><path d="M6 34 Q24 20 42 34" stroke="#fbbf24" stroke-width="3" fill="none"/><path d="M10 34v-8M18 34V22M26 34V20M34 34v-9M40 34v-6" stroke="#e6edf3" stroke-width="2"/><path d="M24 6 l3 7 h-6 z" fill="#fde68a"/><path d="M24 13v7" stroke="#fde68a" stroke-width="2"/></svg> Saskatchewan Outages</h1>
   <div class="stats">
-    <div class="stat"><b id="s-outages">–</b> <span>outages</span></div>
-    <div class="stat hot"><b id="s-still">–</b> <span>still out</span></div>
-    <div class="stat"><b id="s-affected">–</b> <span>affected</span></div>
+    <div class="stat"><b id="s-outages">–</b> <span id="s-outages-l">outages</span></div>
+    <div class="stat hot"><b id="s-still">–</b> <span id="s-still-l">still out</span></div>
+    <div class="stat"><b id="s-affected">–</b> <span id="s-affected-l">affected</span></div>
   </div>
   <div class="head-right"><span id="updated"></span><a href="https://github.com/pauljones0/saskatoon-outage-map" target="_blank" rel="noopener" title="Source code on GitHub" aria-label="Source code on GitHub" class="gh-link"><svg width="20" height="20" viewBox="0 0 16 16" fill="#e6edf3" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a><button id="feedback-btn" type="button" title="Suggest an improvement" aria-label="Suggest an improvement"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#e6edf3" stroke-width="2" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8z"/></svg></button><button id="auto" type="button" aria-pressed="true" title="Auto-update on — tap to pause" aria-label="Auto-update on, tap to pause"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
 </header>
@@ -720,6 +720,8 @@ let layer = L.layerGroup().addTo(map);
 let chronoLayer = L.layerGroup(), chronoActive = false;
 let historyBySerial = null, historyPromise = null;
 let mode = "current", shapes = new Map(), lastCases = [], fittedOnce = false;
+let cityLoadedMode = null, provinceLoadedMode = null, provinceShown = [], cityTotals = null;
+let loadSeq = 0, provinceSeq = 0, fitShapeBounds = [];
 
 function parseCityTime(s) {
   const m = String(s || "").match(/(\\d{4})-(\\d{2})-(\\d{2}) (\\d{1,2}):(\\d{2})\\s*(AM|PM)?/i);
@@ -775,10 +777,12 @@ function pointInPolygon(lat, lng, poly){
 let provinceLayer = L.layerGroup();
 let provinceData = null;
 async function loadProvince(fly){
+  const seq = ++provinceSeq, modeAtStart = mode;
   let d;
   try { const r = await fetch("/outages/province"); if (!r.ok) throw 0; d = await r.json(); }
   catch { showToast("⚠️ Couldn't load SaskPower areas — try again"); return; }
-  provinceData = d;
+  if (seq !== provinceSeq || modeAtStart !== mode) return; // stale mode switch
+  provinceData = d; provinceLoadedMode = mode; provinceShown = [];
   provinceLayer.clearLayers();
   const bounds = [];
   let active = 0;
@@ -786,7 +790,7 @@ async function loadProvince(fly){
     if (/restored/i.test(o.latest)) continue;
     const planned = /^planned$/i.test(o.planned);
     if (mode === "scheduled" ? !planned : planned) continue;
-    active++;
+    active++; provinceShown.push(o);
     for (const poly of o.polygons){
     L.polygon(poly, { pane:"provincePane", color: planned ? "#93c5fd" : "#fca5a5", weight:1.2,
       dashArray:"5 4", opacity:.75, fillColor: planned ? "#60a5fa" : "#f87171", fillOpacity: planned ? .10 : .07 })
@@ -798,16 +802,17 @@ async function loadProvince(fly){
   if (!chronoActive) provinceLayer.addTo(map);
   if (fly && bounds.length) map.flyToBounds(bounds, { padding:[20,20] });
   if (fly) showToast(active + " SaskPower areas out across Saskatchewan");
+  updateHeaderCounts(); appendProvinceCards(); tryFit();
 }
 async function load(){ try { return await loadInner(); } catch(e){ showToast('⚠️ Could not refresh — showing last data'); } }
 async function loadInner(){
+  const seq = ++loadSeq, modeAtStart = mode;
   const res = await fetch("/outages/api?mode=" + mode);
   if (!res.ok) throw new Error("api " + res.status);
   const data = await res.json();
-  lastCases = data.cases;
-  document.getElementById("s-outages").textContent = data.totals.outages;
-  document.getElementById("s-still").textContent = data.totals.customersStillOut.toLocaleString();
-  document.getElementById("s-affected").textContent = data.totals.customersAffected.toLocaleString();
+  if (seq !== loadSeq || modeAtStart !== mode) return; // stale mode switch
+  lastCases = data.cases; cityLoadedMode = mode; cityTotals = data.totals;
+  updateHeaderCounts();
   const stillOut = data.totals.customersStillOut;
   window._fetchedAt = Date.parse(data.fetchedAt); tickUpdated();
 
@@ -817,7 +822,7 @@ async function loadInner(){
     return Math.max(rt || 0, ot);
   };
   const shown = mode === "current" && !chronoActive ? data.cases.filter(c => c.curCust > 0) : data.cases;
-  const cases = [...shown].sort((a,b)=> changedAt(b)-changedAt(a) || b.curCust-a.curCust);
+  const cases = [...shown].sort((a,b)=> mode === "scheduled" ? (parseCityTime(a.outTime)-parseCityTime(b.outTime)) : (changedAt(b)-changedAt(a) || b.curCust-a.curCust));
   layer.clearLayers(); shapes.clear();
   const list = document.getElementById("list");
   const savedScroll = list.scrollTop;
@@ -826,11 +831,15 @@ async function loadInner(){
 
   for (const c of cases){
     const color = colorOf(c), out = isOut(c);
-    const popup = "<b>" + headlinePopup(c) + "</b>" +
-      "<br>Out since " + fmtTime(c.outTime) + " (" + ago(c.outTime) + ")" +
-      "<br><b>" + c.curCust.toLocaleString() + "</b> still out of " + c.initCust.toLocaleString() + " affected" +
+    const isSched = c.status === "scheduled" || c.status === "planned";
+    const popup = "<b>" + headlinePopup(c) + "</b>" + (isSched
+      ? "<br>Starts " + fmtTime(c.outTime) + " (" + ago(c.outTime) + ")" +
+        "<br>Ends " + fmtTime(c.restoreTime) +
+        "<br><b>" + c.initCust.toLocaleString() + "</b> homes affected"
+      : "<br>Out since " + fmtTime(c.outTime) + " (" + ago(c.outTime) + ")" +
+        "<br><b>" + c.curCust.toLocaleString() + "</b> still out of " + c.initCust.toLocaleString() + " affected" +
+        "<br>Est. restore: " + fmtTime(c.restoreTime)) +
       "<br>Cause: " + esc(c.cause || "unknown") +
-      "<br>Est. restore: " + fmtTime(c.restoreTime) +
       (c.message ? "<br>" + esc(c.message) : "");
     let shape = null;
     const pairs = currentPairs(c);
@@ -865,8 +874,10 @@ async function loadInner(){
     const headline = out ? c.curCust.toLocaleString() + " homes still without power"
       : (c.status === "scheduled" || c.status === "planned") ? "Planned outage · " + c.initCust.toLocaleString() + " homes"
       : "Power restored";
-    const restore = c.restoreTime ? " · back by <b>" + fmtTime(c.restoreTime) + "</b>" : "";
-    const when = out ? 'Out since <b>' + fmtTime(c.outTime) + "</b> (" + ago(c.outTime) + ")"
+    const isSchedCard = c.status === "scheduled" || c.status === "planned";
+    const restore = c.restoreTime ? (isSchedCard ? " · ends <b>" : " · back by <b>") + fmtTime(c.restoreTime) + "</b>" : "";
+    const when = isSchedCard ? 'Starts <b>' + fmtTime(c.outTime) + "</b> (" + ago(c.outTime) + ")"
+      : out ? 'Out since <b>' + fmtTime(c.outTime) + "</b> (" + ago(c.outTime) + ")"
       : 'Was out from <b>' + fmtTime(c.outTime) + "</b>";
     card.innerHTML = '<h2><span class="dot c-' + color.slice(1) + '"></span>' + headline + "</h2>" +
       '<div class="meta">' + when + restore +
@@ -881,36 +892,93 @@ async function loadInner(){
     card.onclick = activate;
     list.appendChild(card);
   }
+  appendProvinceCards();
   list.scrollTop = savedScroll;
-  if (!fittedOnce && cases.length){ fittedOnce = true; fitToOutages(); }
+  tryFit();
   
   buildTimeline();
+}
+function updateHeaderCounts(){
+  if (!cityTotals) return;
+  const sched = mode === "scheduled";
+  const prov = provinceLoadedMode === mode ? provinceShown.length : 0;
+  document.getElementById("s-outages").textContent = sched ? cityTotals.outages + prov : cityTotals.outages;
+  document.getElementById("s-still").textContent = sched ? prov : cityTotals.customersStillOut.toLocaleString();
+  document.getElementById("s-affected").textContent = sched ? cityTotals.customersAffected.toLocaleString() : cityTotals.customersAffected.toLocaleString();
+  document.getElementById("s-outages-l").textContent = sched ? "planned" : "outages";
+  document.getElementById("s-still-l").textContent = sched ? "SaskPower areas" : "still out";
+  document.getElementById("s-affected-l").textContent = sched ? "city homes" : "affected";
+}
+// SaskPower planned areas get drawer cards too (Scheduled only): without
+// them the map showed 13 blue areas the list/counts pretended didn't exist.
+function appendProvinceCards(){
+  const list = document.getElementById("list");
+  list.querySelectorAll(".province-card").forEach(el => el.remove());
+  if (mode !== "scheduled" || provinceLoadedMode !== mode || cityLoadedMode !== mode) return;
+  const empty = list.querySelector(".empty"); if (empty && provinceShown.length) empty.remove();
+  for (const o of provinceShown){
+    const card = document.createElement("article");
+    card.className = "card province-card"; card.style.borderLeftColor = "#60a5fa";
+    card.innerHTML = '<h2><span class="dot c-60a5fa"></span>Planned · ' + esc(o.region) + "</h2>" +
+      '<div class="meta">' + esc(o.latest) + "<br><i>SaskPower, updated " + esc(o.updated) + "</i></div>";
+    card.onclick = () => {
+      document.querySelectorAll(".card.active").forEach(e=>e.classList.remove("active"));
+      card.classList.add("active");
+      const pts = o.polygons.flat();
+      if (pts.length) map.fitBounds(L.latLngBounds(pts).pad(0.15), { maxZoom: 13 });
+    };
+    list.appendChild(card);
+  }
+}
+// Fit only once BOTH city + province data for the CURRENT mode are in:
+// fitting mid-switch used the previous mode's province bounds (whole
+// province in Current, Saskatoon-only in Scheduled) — the framing bug.
+function tryFit(){
+  if (fittedOnce) { updateResetToast(); return; }
+  if (cityLoadedMode !== mode || provinceLoadedMode !== mode) return;
+  fittedOnce = true; fitToOutages();
 }
 function fitToOutages(){
   const bounds = [];
   for (const s of shapes.values()) if (s.getBounds) bounds.push(s.getBounds());
-  provinceLayer.eachLayer(l => { if (l.getBounds) bounds.push(l.getBounds()); });
-  if (!bounds.length) return;
+  if (provinceLoadedMode === mode)
+    provinceLayer.eachLayer(l => { if (l.getBounds) bounds.push(l.getBounds()); });
+  if (!bounds.length){ fitBoundsCache = null; fitShapeBounds = []; updateResetToast(); return; }
+  fitShapeBounds = bounds;
   const b = bounds.reduce((a,x)=>a.extend(x));
   fitBoundsCache = b;
   const mobile = window.innerWidth <= 760;
   map.fitBounds(b, { maxZoom: 15,
     paddingTopLeft: [24, 24],
     paddingBottomRight: mobile ? [24, Math.round(window.innerHeight * 0.30)] : [24, 24] });
+  positionResetToast();
 }
 let fitBoundsCache = null;
+function positionResetToast(){
+  const toast = document.getElementById("reset-toast");
+  if (window.innerWidth > 760){ toast.style.bottom = ""; return; }
+  const bar = document.getElementById("playbar");
+  const sheetH = document.getElementById("sheet").getBoundingClientRect().height;
+  toast.style.bottom = (sheetH + (bar.hidden ? 12 : 64)) + "px";
+}
 function updateResetToast(){
   const toast = document.getElementById("reset-toast");
+  positionResetToast();
   if (!fitBoundsCache){ toast.hidden = true; return; }
   const view = map.getBounds();
-  toast.hidden = map.getZoom() >= 11 && view.intersects(fitBoundsCache) && view.contains(fitBoundsCache.getCenter());
+  // Hide when already framed on all outages (province-wide fit included —
+  // the old zoom>=11 rule could never hide it there), or zoomed in on any
+  // shown outage. Show when panned/zoomed away from every outage.
+  const framedAll = view.contains(fitBoundsCache);
+  const atOutage = map.getZoom() >= 9 && fitShapeBounds.some(b => view.intersects(b));
+  toast.hidden = framedAll || atOutage;
 }
 map.on("moveend zoomend", updateResetToast);
 document.getElementById("reset-toast").onclick = () => fitToOutages();
 
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   mode = b.dataset.mode; fittedOnce = false;
-  stopPlayback(); exitChrono();
+  stopPlayback(); exitChrono(false);
   document.getElementById("addr-result").hidden = true;
   document.querySelectorAll("[data-mode]").forEach(x=>x.setAttribute("aria-pressed", x===b));
   load(); loadProvince().catch(()=>{});
@@ -1053,6 +1121,7 @@ function positionPlaybar(){
   // Sit just above the drawer whatever height it is: never buried under an
   // expanded sheet, never floating mid-map when collapsed.
   bar.style.bottom = (sheet.getBoundingClientRect().height + 12) + "px";
+  if (typeof positionResetToast === "function") positionResetToast();
 }
 window.addEventListener("resize", positionPlaybar);
 function showToast(msg){
@@ -1192,11 +1261,11 @@ function enterChrono(){
   ensureHistory();
   renderChrono();
 }
-function exitChrono(){
+function exitChrono(reload = true){
   const was = chronoActive;
   chronoActive = false;
   lastChronoSerial = null;
-  if (was) load(); // drawer back to still-out only
+  if (was && reload) load(); // drawer back to still-out only
   chronoLayer.clearLayers();
   if (map.hasLayer(chronoLayer)) map.removeLayer(chronoLayer);
   if (!map.hasLayer(layer)) layer.addTo(map);
