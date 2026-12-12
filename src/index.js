@@ -1003,6 +1003,14 @@ document.getElementById("play-btn").onclick = (e) => {
       document.getElementById("play-btn").textContent = "▶"; }
   }, 1400);
 };
+document.getElementById("list").addEventListener("scroll", () => {
+  const list = document.getElementById("list");
+  const cards = [...list.querySelectorAll(".card")];
+  const top = list.getBoundingClientRect().top;
+  let best = null, bestD = 1e9;
+  for (const c of cards){ const d = Math.abs(c.getBoundingClientRect().top - top); if (d < bestD){ bestD = d; best = c; } }
+  cards.forEach(c => c.classList.toggle("active", c === best));
+}, { passive:true });
 function tickUpdated(){
   if (!window._fetchedAt) return;
   const s = Math.max(0, Math.round((Date.now()-window._fetchedAt)/1000));
