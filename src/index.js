@@ -399,6 +399,17 @@ const PAGE = `<!doctype html>
             box-shadow:0 -8px 30px rgba(0,0,0,.55); transition:max-height .25s ease; z-index:600; }
     #list.expanded { max-height:calc(100dvh - 190px); }
     #list.collapsed { max-height:52px; overflow:hidden; }
+    #sheet { position:absolute; left:0; right:0; bottom:0; z-index:1000; display:flex; flex-direction:column;
+      background:rgba(22,28,38,.92); backdrop-filter:blur(16px); border-top:1px solid rgba(255,255,255,.12);
+      border-radius:18px 18px 0 0; box-shadow:0 -8px 32px rgba(0,0,0,.5); }
+    #handle { height:28px; flex:0 0 28px; cursor:grab; touch-action:none; position:relative; }
+    #handle::after { content:""; position:absolute; left:50%; top:10px; transform:translateX(-50%);
+      width:44px; height:5px; border-radius:3px; background:#5b6b82; }
+    #list { position:static !important; max-height:30dvh; overflow-y:auto; background:transparent !important;
+      border:none !important; border-radius:0 !important; box-shadow:none !important; }
+    #sheet.expanded #list { max-height:calc(100dvh - 300px); }
+    #sheet.collapsed #list { max-height:0; padding:0; overflow:hidden; }
+    #list::before { display:none !important; }
     #list::before { content:""; display:block; width:44px; height:5px; border-radius:999px;
             background:#3a4658; margin:.5rem auto .2rem; position:sticky; top:.5rem; z-index:2; }
     .legend { display:none; }
@@ -455,7 +466,7 @@ const PAGE = `<!doctype html>
 </div>
 <button id="reset-toast" type="button" hidden>⌖ Back to outages</button>
 <main>
-  <section id="list" aria-label="Outage list"></section>
+  <div id="sheet"><div id="handle" role="button" aria-label="Resize outage list" tabindex="0"></div><section id="list" aria-label="Outage list"></section></div>
   <section id="map" aria-label="Outage map"></section>
 </main>
 <footer>Data: City of Saskatoon outage feed (<a href="https://outages.saskatoon.ca/outages/Home/OutageMap">official map</a>), refreshed every minute. Shaded areas are the City's rough outage zones, not exact street boundaries. Unofficial site.</footer>
@@ -736,15 +747,34 @@ fetch("/outages/stats").then(r=>r.json()).then(d=>{
   if (d.medianDurationMin) document.querySelector("footer").innerHTML +=
     " Typical outage so far: <b>" + d.medianDurationMin + " min</b> median across " + d.restoredCases + " restored cases we have archived.";
 }).catch(()=>{});
-document.getElementById("list").addEventListener("click", (e) => {
-  if (window.innerWidth > 760) return;
+const sheet = document.getElementById("sheet");
+const handle = document.getElementById("handle");
+let drag = null;
+handle.addEventListener("pointerdown", (e) => {
+  drag = { startY: e.clientY, startH: document.getElementById("list").getBoundingClientRect().height, moved:false };
+  handle.setPointerCapture(e.pointerId);
+});
+handle.addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  const dy = drag.startY - e.clientY;
+  if (Math.abs(dy) > 10) drag.moved = true;
   const list = document.getElementById("list");
-  const rect = list.getBoundingClientRect();
-  if (e.clientY - rect.top < 40) {
-    if (list.classList.contains("collapsed")) list.classList.remove("collapsed");
-    else if (list.classList.contains("expanded")) { list.classList.remove("expanded"); list.classList.add("collapsed"); }
-    else list.classList.add("expanded");
-  }
+  list.style.maxHeight = Math.max(0, Math.min(window.innerHeight-300, drag.startH+dy)) + "px";
+});
+handle.addEventListener("pointerup", () => {
+  if (!drag) return;
+  const list = document.getElementById("list");
+  const h = list.getBoundingClientRect().height;
+  list.style.maxHeight = "";
+  const was = sheet.className;
+  sheet.classList.remove("collapsed","expanded");
+  if (!drag.moved) {
+    if (was.includes("collapsed")) {}
+    else if (was.includes("expanded")) sheet.classList.add("collapsed");
+    else sheet.classList.add("expanded");
+  } else if (h < 70) sheet.classList.add("collapsed");
+  else if (h > window.innerHeight*0.45) sheet.classList.add("expanded");
+  drag = null;
 });
 load();
 loadReports();
