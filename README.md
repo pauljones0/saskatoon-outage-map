@@ -1,7 +1,7 @@
 # Saskatoon Outage Map
 
 A better front end for the City of Saskatoon's power outage data, running as a
-single Cloudflare Worker. No build step, no framework, ~17 KB.
+single Cloudflare Worker. No build step, no framework, one ~47 KB file.
 
 **Live demo: https://pauljones0.uk/outages**
 
@@ -11,44 +11,52 @@ single Cloudflare Worker. No build step, no framework, ~17 KB.
 
 ## Using the map
 
-- **Check your address**: type it in the box (top right) and hit Check — it
-  tells you whether the address falls inside a current outage polygon.
-- **Report an outage**: tap **⚡ Power out here** (or **✓ Power back** /
-  **🚦 Light out** for a dark traffic light). Your browser will ask for your
-  location; the report appears as a marker on the map and fades over
-  6 hours. One report per IP per 30 minutes; IPs are hashed, never stored,
-  and coordinates are rounded. Note: reporting here does *not* notify
-  Saskatoon Light & Power — to report an outage to the utility, call
-  **306-975-2414**.
-- **Feedback**: tap **💬 Feedback** to suggest improvements to the site
-  itself. Feedback is stored privately for the site operator, not shown on
-  the map. One per IP per hour.
+- **Check your address**: type it in the address bar and hit Check — it
+  tells you whether the address falls inside a current outage area. The
+  target icon inside the left of the address bar does the same for your
+  current location and zooms to you.
+- **Report an outage**: tap **⚡ Report** and pick **Power is OFF here** or
+  **Power is ON here**. Your browser will ask for your location (or it uses
+  the address you just checked); the report appears as a marker on the map
+  and fades over 6 hours. One report per IP per minute, and a new report
+  replaces your old one; IPs are hashed, never stored, and coordinates are
+  rounded. Note: reporting here does *not* notify Saskatoon Light & Power —
+  to report an outage to the utility, call **306-975-2414**.
+- **Feedback**: tap the chat-bubble icon in the top row to suggest
+  improvements to the site itself. Feedback is stored privately for the
+  site operator, not shown on the map. One per IP per hour.
+- The glowing refresh icon in the top row shows auto-update is on (every
+  60 seconds, with "12s ago" beside it); tap it to pause or resume.
 
 The City's official map is hard to read: overlapping feeder polygons, no
 sorting, no history. This map uses the same public data feed and adds:
 
-- **Current / Scheduled / Last 24 hours** views with live totals
-- Outage cards grouped by feeder, sorted by customers still out, with the
-  feeder code (e.g. `Cowley_138kV_W138`) the City feed exposes
-- Restored cases faded green, still-out cases bold red, hover/click sync
-  between list and map
-- **Estimated dark area** layer: a ~110 m grid scored by overlapping
-  still-out polygons weighted by customer density, so overlaps become signal
-  instead of mush
-- **Address checker**: is this address inside an outage polygon?
-- **Streets in polygon**: queries the City's open-data parcel layer and lists
-  streets/address ranges inside a case's polygon, with parcels-vs-customers
-  ratio so you can judge how coarse the polygon is
-- **Crowdsourced reports**: "power out here / power back / traffic light out"
-  buttons using geolocation, one report per IP per 30 minutes (IP hashed,
-  coordinates rounded), markers decaying over 6 hours. Reports boost/clear
-  cells in the estimated-dark-area layer.
+- **Current / Scheduled / 24h** with live totals in a single stats row
+- Plain-language cards sorted by homes still without power ("86 homes still
+  without power · out since 4:54 p.m., 2h 20m ago"), with cause and restore
+  estimate only when the City actually provides them — no feeder codes or
+  case numbers. Restored cases fade green; tap a card to zoom to it.
+- **Estimated dark area**, always on (no settings to fiddle with): a ~110 m
+  grid scored by overlapping still-out areas weighted by customer density
+  plus neighbour reports, so overlaps blend into a hotter colour where power
+  is most likely out instead of a tangle of outlines.
+- **Address checker**: is this address inside an outage area?
+- **Crowdsourced reports**: "power is OFF here / power is ON here" using
+  geolocation or a checked address, one report per IP per minute with
+  replacement (IP hashed, coordinates rounded), markers decaying over
+  6 hours. Reports boost/clear cells in the estimated-dark shading, and
+  stale "out" reports dim once the City marks their area restored.
 - **Feedback button** for site improvements (stored privately in KV)
 - **History archiving**: a cron snapshots the feed every minute into KV,
   recording per-case timelines (customers-out changes, restoration time).
   `/outages/history?serial=…` and `/outages/stats` expose timelines and
-  median restore duration — the basis for predicting how long an outage
-  will last, since the City's own estimate is usually blank.
+  median restore duration — measured from the City's out-time, excluding
+  cases already restored when archiving first saw them — the basis for
+  predicting how long an outage will last, since the City's own estimate
+  is usually blank.
+- A `/outages/parcels?mode=…&serial=…` endpoint (no UI button) queries the
+  City's open-data parcel layer for streets/address ranges inside a case's
+  area, with a parcels-vs-customers ratio showing how coarse the area is.
 
 ## Data sources (all public)
 

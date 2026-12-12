@@ -194,20 +194,39 @@ async function history(env, serial) {
   if (!entry) return json({ error: "no history yet (archiving started recently)" }, 404);
   return json(entry);
 }
+// City outTime looks like "2026-12-11 04:49 PM" in local time.
+// Saskatchewan is UTC-6 year-round (no DST), so a fixed offset is exact.
+function parseOutTime(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}) (AM|PM)$/.exec(s || "");
+  if (!m) return null;
+  let h = +m[4] % 12;
+  if (m[6] === "PM") h += 12;
+  return Date.UTC(+m[1], +m[2] - 1, +m[3], h + 6, +m[5]);
+}
 async function stats(env) {
   const list = await env.REPORTS.list({ prefix: "case:", limit: 1000 });
   const done = [];
+  let excluded = 0;
   for (const k of list.keys) {
     const e = await env.REPORTS.get(k.name, "json");
     if (e && e.restoredAt && e.history.length) {
-      const start = e.history[0].ts;
-      done.push({ serial: e.serial, desc: e.desc, durationMin: Math.round((e.restoredAt - start) / 60000),
+      // Already restored when archiving first saw it: the true restore
+      // moment is unknown, so it cannot count toward durations.
+      if (e.history[0].curCust === 0) { excluded++; continue; }
+      const start = parseOutTime(e.history[0].outTime) ?? e.history[0].ts;
+      const durationMin = Math.round((e.restoredAt - start) / 60000);
+      if (durationMin < 0) { excluded++; continue; }
+      done.push({ serial: e.serial, desc: e.desc, durationMin,
         maxOut: Math.max(...e.history.map(h => h.initCust)), cause: e.history[0].cause });
     }
   }
   const durations = done.map(d => d.durationMin).sort((a, b) => a - b);
-  const median = durations.length ? durations[Math.floor(durations.length / 2)] : null;
-  return json({ restoredCases: done.length, medianDurationMin: median, cases: done.slice(-50) });
+  const mid = Math.floor(durations.length / 2);
+  const median = !durations.length ? null
+    : durations.length % 2 ? durations[mid]
+    : Math.round((durations[mid - 1] + durations[mid]) / 2);
+  return json({ restoredCases: done.length, excludedAlreadyRestored: excluded,
+    medianDurationMin: median, cases: done.slice(-50) });
 }
 
 export default {
@@ -745,9 +764,6 @@ document.getElementById("feedback-form").onsubmit = async (e) => {
   out.hidden = false;
   out.textContent = r.ok ? "Thank you! 🙏 Feedback received — it helps make this map better for everyone." : (d.error || "Feedback failed.");
 };
-fetch("/outages/stats").then(r=>r.json()).then(d=>{
-    " Typical outage so far: <b>" + d.medianDurationMin + " min</b> median across " + d.restoredCases + " restored cases we have archived.";
-}).catch(()=>{});
 const sheet = document.getElementById("sheet");
 const handle = document.getElementById("handle");
 let drag = null;
