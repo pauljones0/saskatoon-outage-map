@@ -593,7 +593,7 @@ const PAGE = `<!doctype html>
 <meta property="og:type" content="website">
 <meta property="og:title" content="Saskatchewan Outages — is your power out?">
 <meta property="og:description" content="Check your address, see who is still out, and report power on or off. A clearer map of the City of Saskatoon's outage data.">
-<meta property="og:url" content="https://example.com/outages"><meta property="og:image" content="https://example.com/outages/og.jpg?v=2"><meta property="og:image:secure_url" content="https://example.com/outages/og.jpg?v=2"><meta property="og:image:type" content="image/jpeg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="Saskatchewan outage map">
+<meta property="og:url" content="https://example.com/outages"><meta property="og:image" content="https://pauljones0.uk/outages/og.jpg?v=2"><meta property="og:image:secure_url" content="https://pauljones0.uk/outages/og.jpg?v=2"><meta property="og:image:type" content="image/jpeg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="Saskatchewan outage map">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Saskatchewan Outages — is your power out?">
 <meta name="twitter:description" content="Check your address, see who is still out, and report power on or off.">
@@ -958,8 +958,12 @@ function cameraPadding(extra = 16){
   if (window.innerWidth <= 760){
     const sheetEl = document.getElementById("sheet");
     const sr = sheetEl.getBoundingClientRect();
-    bottom = Math.max(bottom, mr.bottom - sr.top + extra);
-    if (barVisible) bottom += 12 + bar.getBoundingClientRect().height;
+    // Cover = topmost edge of drawer/playbar stack, measured live: the
+    // playbar sits 12px above the sheet, but during a drag / before first
+    // positionPlaybar() its CSS bottom is a stale 30dvh guess.
+    let coverTop = sr.top;
+    if (barVisible) coverTop = Math.min(coverTop, bar.getBoundingClientRect().top);
+    bottom = Math.max(bottom, mr.bottom - coverTop + extra);
   } else if (barVisible){
     const br = bar.getBoundingClientRect();
     if (br.top < mr.bottom) bottom = Math.max(bottom, mr.bottom - br.top + extra);
@@ -1305,6 +1309,7 @@ async function loadInner(){
       (c.cause && c.cause.toLowerCase() !== "unknown" ? " · cause: " + esc(c.cause) : "") +
       (c.message ? "<br>" + esc(c.message) : "") + "</div>";
     const activate = () => {
+      shrinkDrawerForCentering();
       selectedSerial = c.serial;
       document.querySelectorAll(".card.active").forEach(e=>e.classList.remove("active"));
       card.classList.add("active");
@@ -1322,9 +1327,11 @@ async function loadInner(){
   }
   appendProvinceCards();
   list.scrollTop = savedScroll;
-  tryFit();
-  
+  // Playbar first: tryFit pads for drawer+playbar, and buildTimeline is
+  // what unhides the playbar. Fitting first framed outages under it.
   buildTimeline();
+  positionPlaybar();
+  tryFit();
   if (checkedPoint && !chronoActive) showVerdict(checkedPoint.lat, checkedPoint.lng, checkedLabel || null);
 }
 function updateHeaderCounts(){
@@ -1356,6 +1363,7 @@ function appendProvinceCards(){
       '<div class="meta">' + (ps ? ps.meta : esc(fmtNums(o.latest))) +
       "<br><i>SaskPower, updated " + esc(o.updated) + "</i></div>";
     card.onclick = () => {
+      shrinkDrawerForCentering();
       selectedSerial = null;
       document.querySelectorAll(".card.active").forEach(e=>e.classList.remove("active"));
       card.classList.add("active");
@@ -1435,7 +1443,9 @@ document.getElementById("reset-toast").onclick = () => { clearAddressForNavigati
 
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   mode = b.dataset.mode; fittedOnce = false;
-  sheet.classList.remove("collapsed","expanded"); positionPlaybar();
+  sheet.classList.remove("collapsed","expanded");
+  document.getElementById("list").style.maxHeight = ""; drawerState = "peek";
+  positionPlaybar();
   stopPlayback(); exitChrono(false);
   syncReportVisibility();
   if (map.hasLayer(provinceLayer)) map.removeLayer(provinceLayer);
@@ -1469,6 +1479,7 @@ async function checkAddress(q, hit){
     document.getElementById("report-note").innerHTML = "Reporting for <b>" + esc(q) + "</b>";
     markPoint(lat, lng);
     await showVerdict(lat, lng, q);
+    shrinkDrawerForCentering();
     centerPoint(lat, lng, 15);
   } catch { clearChecked(false); setVerdict("warn", "Address lookup failed — try again"); }
   finally { addrBusy = false; btn.disabled = false; btn.textContent = "Check"; }
@@ -1592,7 +1603,7 @@ async function sendReport(kind, lat, lng){
     const d = await r.json().catch(() => ({}));
     if (r.ok){
       setVerdict("ok", "Reported — thank you. Fades over 6 hours.");
-      loadReports(); centerPoint(lat, lng, Math.max(map.getZoom(), 15));
+      loadReports(); shrinkDrawerForCentering(); centerPoint(lat, lng, Math.max(map.getZoom(), 15));
     } else setVerdict("warn", esc(d.error || "Report failed — try again"));
   } catch { setVerdict("warn", "Report failed — try again"); }
 }
@@ -1630,39 +1641,102 @@ document.getElementById("feedback-form").onsubmit = async (e) => {
 const sheet = document.getElementById("sheet");
 const handle = document.getElementById("handle");
 let drag = null;
+let drawerState = "peek"; // collapsed | peek | expanded | custom
+function drawerList(){ return document.getElementById("list"); }
+function drawerMaxH(){
+  const bar = document.getElementById("playbar");
+  const barH = bar && !bar.hidden ? bar.getBoundingClientRect().height + 12 : 0;
+  const mr = map.getContainer().getBoundingClientRect();
+  // Leave a usable map strip (seg + ~90px) above playbar+drawer.
+  return Math.max(120, mr.height - 28 - barH - 150);
+}
+function peekH(){ return Math.round(window.innerHeight * 0.30); }
+function expandedH(){ return Math.round(window.innerHeight - 300); }
+// Keep the geo point at the centre of the VISIBLE strip fixed when the
+// drawer grows/shrinks: visible centre moves delta/2, so pan content by
+// the same amount. Without this, expanding the drawer buried whatever
+// was centred under the sheet+playbar.
+function panForDrawerDelta(oldSheetH, newSheetH){
+  const delta = newSheetH - oldSheetH;
+  if (window.innerWidth > 760 || Math.abs(delta) < 2) return;
+  markProgrammaticMove();
+  map.panBy([0, delta / 2], { animate:false });
+}
+function setDrawer(state, px, pan = true){
+  const oldH = sheet.getBoundingClientRect().height;
+  const list = drawerList();
+  sheet.classList.remove("collapsed","expanded");
+  if (state === "collapsed"){ list.style.maxHeight = "0px"; sheet.classList.add("collapsed"); }
+  else if (state === "peek"){ list.style.maxHeight = ""; }
+  else if (state === "expanded"){ list.style.maxHeight = expandedH() + "px"; sheet.classList.add("expanded"); }
+  else { list.style.maxHeight = Math.max(0, Math.min(drawerMaxH(), Math.round(px))) + "px"; }
+  drawerState = state;
+  handle.setAttribute("aria-expanded", String(state !== "collapsed"));
+  positionPlaybar();
+  if (pan) panForDrawerDelta(oldH, sheet.getBoundingClientRect().height);
+}
+// Centering a target under a tall drawer frames it into a sliver.
+// Shrink to peek first (standard map behaviour), then frame in the
+// real visible strip. No pan: the fit/centre that follows supersedes it.
+function shrinkDrawerForCentering(){
+  if (window.innerWidth > 760) return;
+  if (drawerList().getBoundingClientRect().height > peekH() + 24)
+    setDrawer("peek", null, false);
+}
 handle.addEventListener("pointerdown", (e) => {
-  drag = { startY: e.clientY, startH: document.getElementById("list").getBoundingClientRect().height, moved:false };
+  if (window.innerWidth > 760) return;
+  drag = { startY: e.clientY, startH: drawerList().getBoundingClientRect().height,
+           startSheetH: sheet.getBoundingClientRect().height, moved:false };
   handle.setPointerCapture(e.pointerId);
 });
 handle.addEventListener("pointermove", (e) => {
   if (!drag) return;
   const dy = drag.startY - e.clientY;
-  if (Math.abs(dy) > 10) drag.moved = true;
-  const list = document.getElementById("list");
-  list.style.maxHeight = Math.max(0, Math.min(window.innerHeight-300, drag.startH+dy)) + "px";
-  positionPlaybar();
-});
-handle.addEventListener("pointercancel", () => { drag = null; document.getElementById("list").style.maxHeight = ""; positionPlaybar(); });
-handle.addEventListener("pointerup", () => {
-  if (!drag) return;
-  const list = document.getElementById("list");
-  const h = list.getBoundingClientRect().height;
-  list.style.maxHeight = "";
-  const was = sheet.className;
+  if (Math.abs(dy) > 6) drag.moved = true;
+  if (!drag.moved) return;
+  // Continuum: list follows the finger 1:1, playbar rides the live
+  // height, map pans so the visible centre stays on the same ground.
+  const oldSheetH = sheet.getBoundingClientRect().height;
+  drawerList().style.maxHeight =
+    Math.max(0, Math.min(drawerMaxH(), drag.startH + dy)) + "px";
+  drawerState = "custom";
   sheet.classList.remove("collapsed","expanded");
-  if (!drag.moved) {
-    if (was.includes("collapsed")) sheet.classList.add("expanded");
-    else if (was.includes("expanded")) sheet.classList.add("collapsed");
-    else sheet.classList.add("collapsed");
-  } else if (h < 70) sheet.classList.add("collapsed");
-  else if (h > window.innerHeight*0.45) sheet.classList.add("expanded");
-  drag = null;
   positionPlaybar();
-  // The tap's synthesized click lands on whatever the resized drawer just
-  // revealed under the finger (a card -> fly+popup, or a polygon). Eat it.
+  panForDrawerDelta(oldSheetH, sheet.getBoundingClientRect().height);
+});
+function endDrag(cancelled){
+  if (!drag) return;
+  const wasDrag = drag;
+  drag = null;
+  if (!wasDrag.moved && !cancelled){
+    // Tap cycles collapsed -> peek -> expanded -> collapsed. From a
+    // custom height, continue the cycle from the nearest named stop.
+    let cur = drawerState;
+    if (cur === "custom"){
+      const h = drawerList().getBoundingClientRect().height;
+      cur = h < peekH() * 0.6 ? "collapsed" : h > (peekH() + expandedH()) / 2 ? "expanded" : "peek";
+    }
+    setDrawer(cur === "collapsed" ? "peek" : cur === "peek" ? "expanded" : "collapsed");
+  } else if (wasDrag.moved){
+    // Release stays exactly where dropped (clamped to min/max only).
+    const h = drawerList().getBoundingClientRect().height;
+    if (h <= 2) setDrawer("collapsed", null, false);
+    else { drawerState = "custom"; handle.setAttribute("aria-expanded","true"); positionPlaybar(); }
+  }
+  // The tap/drag's synthesized click lands on whatever the resized drawer
+  // just revealed under the finger (a card -> fly+popup, or a polygon).
   const eat = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
   document.addEventListener("click", eat, { capture:true, once:true });
   setTimeout(() => document.removeEventListener("click", eat, { capture:true }), 350);
+}
+handle.addEventListener("pointercancel", () => endDrag(true));
+handle.addEventListener("pointerup", () => endDrag(false));
+handle.addEventListener("keydown", (e) => {
+  if (window.innerWidth > 760) return;
+  const h = drawerList().getBoundingClientRect().height;
+  if (e.key === "ArrowUp"){ e.preventDefault(); setDrawer("custom", h + 48); }
+  else if (e.key === "ArrowDown"){ e.preventDefault(); setDrawer("custom", h - 48); }
+  else if (e.key === "Enter" || e.key === " "){ e.preventDefault(); drag = { moved:false }; endDrag(false); }
 });
 function positionPlaybar(){
   const bar = document.getElementById("playbar");
@@ -1680,11 +1754,25 @@ function positionPlaybar(){
   } else if (lb) lb.style.visibility = "";
   if (typeof positionResetToast === "function") positionResetToast();
 }
-window.addEventListener("resize", positionPlaybar);
+window.addEventListener("resize", () => {
+  if (drawerState === "custom"){
+    const list = drawerList();
+    const h = parseFloat(list.style.maxHeight) || 0;
+    if (h > drawerMaxH()) list.style.maxHeight = drawerMaxH() + "px";
+  } else if (drawerState === "expanded"){
+    drawerList().style.maxHeight = expandedH() + "px";
+  }
+  positionPlaybar();
+});
 function showToast(msg){
   let t = document.getElementById("toast");
   if (!t){ t = document.createElement("div"); t.id = "toast"; document.body.appendChild(t); }
   t.textContent = msg; t.className = "show";
+  if (window.innerWidth <= 760){
+    const bar = document.getElementById("playbar");
+    const sheetH = document.getElementById("sheet").getBoundingClientRect().height;
+    t.style.bottom = (sheetH + (bar.hidden ? 16 : 24 + bar.getBoundingClientRect().height)) + "px";
+  } else t.style.bottom = "";
   clearTimeout(t._h); t._h = setTimeout(() => t.className = "", 4000);
 }
 let timeline = [], playTimer = null;
@@ -2170,6 +2258,7 @@ document.getElementById("addr-locate").onclick = () => {
     document.getElementById("report-note").textContent = "Reporting for: your location";
     markPoint(lat, lng, accuracy);
     await showVerdict(lat, lng, null);
+    shrinkDrawerForCentering();
     centerPoint(lat, lng, 15);
     try {
       const r = await fetch("/outages/geocode?lat=" + lat + "&lng=" + lng);
@@ -2237,7 +2326,8 @@ document.querySelector("header").addEventListener("touchend", (e) => {
     showToast("↻ Refreshed");
   }
 });
-setTimeout(() => { map.invalidateSize(); }, 300);
+positionPlaybar();
+setTimeout(() => { map.invalidateSize(); positionPlaybar(); }, 300);
 window.addEventListener("resize", () => map.invalidateSize());
 window.addEventListener("orientationchange", () => setTimeout(() => map.invalidateSize(), 300));
 let autoTimer = setInterval(() => { if (!document.hidden) load(); }, 60000);
