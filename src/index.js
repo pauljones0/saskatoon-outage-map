@@ -421,13 +421,13 @@ const PAGE = `<!doctype html>
 </head>
 <body>
 <header>
-  <h1><svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="10" fill="#14532d"/><path d="M6 34 Q24 20 42 34" stroke="#fbbf24" stroke-width="3" fill="none"/><path d="M10 34v-8M18 34V22M26 34V20M34 34v-9M40 34v-6" stroke="#e6edf3" stroke-width="2"/><path d="M24 6 l3 7 h-6 z" fill="#fde68a"/><path d="M24 13v7" stroke="#fde68a" stroke-width="2"/></svg> Saskatoon Outages</h1>
+  <h1 id="logo-title" title="Refresh" style="cursor:pointer"><svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="10" fill="#14532d"/><path d="M6 34 Q24 20 42 34" stroke="#fbbf24" stroke-width="3" fill="none"/><path d="M10 34v-8M18 34V22M26 34V20M34 34v-9M40 34v-6" stroke="#e6edf3" stroke-width="2"/><path d="M24 6 l3 7 h-6 z" fill="#fde68a"/><path d="M24 13v7" stroke="#fde68a" stroke-width="2"/></svg> Saskatoon Outages</h1>
   <div class="stats">
     <div class="stat"><b id="s-outages">–</b> <span>cases</span></div>
     <div class="stat hot"><b id="s-still">–</b> <span>still out</span></div>
     <div class="stat"><b id="s-affected">–</b> <span>affected</span></div>
   </div>
-  <div class="head-right"><span id="updated"></span><button id="feedback-btn" type="button" title="Suggest an improvement" aria-label="Suggest an improvement"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#e6edf3" stroke-width="2" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8z"/></svg></button><button id="auto" type="button" aria-pressed="true" title="Auto-update on — tap to pause" aria-label="Auto-update on, tap to pause">⟳</button></div>
+  <div class="head-right"><span id="updated"></span><button id="feedback-btn" type="button" title="Suggest an improvement" aria-label="Suggest an improvement"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#e6edf3" stroke-width="2" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8z"/></svg></button><button id="auto" type="button" aria-pressed="true" title="Auto-update on — tap to pause" aria-label="Auto-update on, tap to pause"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true" style="display:block;margin:auto"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
 </header>
 <div class="toolbar">
   <form id="addr-form">
@@ -680,7 +680,10 @@ async function loadReports(){
     reportLayer.clearLayers();
     for (const rep of [...d.reports].sort((a,b)=>a.ts-b.ts)){
       const ageH = (Date.now() - rep.ts) / 3600000;
-      const opacity = Math.max(0.15, 1 - ageH / 6);
+      let opacity = Math.max(0.15, 1 - ageH / 6);
+      const superseded = rep.kind !== "back" && (lastCases||[]).some(c => c.curCust === 0 &&
+        c.polygon.length >= 3 && pointInPolygon(rep.lat, rep.lng, c.polygon));
+      if (superseded) opacity *= 0.3;
       const color = rep.kind === "back" ? "#4ade80" : rep.kind === "light" ? "#fbbf24" : "#f87171";
       const label = rep.kind === "back" ? "Power back" : rep.kind === "light" ? "Traffic light out" : "Power out";
       L.circleMarker([rep.lat, rep.lng], { radius:8, color, weight:2, fillColor:color, fillOpacity:0.55*opacity, opacity })
@@ -778,6 +781,31 @@ handle.addEventListener("pointerup", () => {
 });
 load();
 loadReports();
+document.getElementById("addr-locate").onclick = () => {
+  const out = document.getElementById("addr-result");
+  out.hidden = false; out.textContent = "Finding your location…";
+  if (!navigator.geolocation){ out.textContent = "Location is not available in this browser — enter your address instead."; return; }
+  navigator.geolocation.getCurrentPosition((pos) => {
+    const { latitude: lat, longitude: lng } = pos.coords;
+    checkedPoint = { lat, lng };
+    map.flyTo([lat,lng], 16);
+    L.circleMarker([lat,lng], { radius:8, color:"#60a5fa", fillColor:"#60a5fa", fillOpacity:.9 }).addTo(map);
+    const inside = (lastCases||[]).filter(c => c.curCust > 0 && c.polygon.length >= 3 && pointInPolygon(lat,lng,c.polygon));
+    out.textContent = inside.length
+      ? "⚠️ You are inside an outage area — " + inside[0].curCust.toLocaleString() + " homes still without power there."
+      : "✅ You are not inside any outage area shown.";
+    document.getElementById("report-note").textContent = "Reporting for: your location";
+  }, () => { out.textContent = "Location permission denied — enter your address instead."; },
+  { enableHighAccuracy:true, timeout:10000 });
+};
+document.getElementById("logo-title").onclick = () => location.reload();
+// pull-to-refresh on the map
+let pullY = null;
+document.getElementById("map").addEventListener("touchstart", (e) => { pullY = e.touches[0].clientY; }, {passive:true});
+document.getElementById("map").addEventListener("touchmove", (e) => {
+  if (pullY !== null && e.touches[0].clientY - pullY > 110 && map.getZoom() <= 12){ pullY = null; load(); loadReports(); }
+}, {passive:true});
+document.getElementById("map").addEventListener("touchend", () => pullY = null);
 setTimeout(() => { map.invalidateSize(); }, 300);
 window.addEventListener("resize", () => map.invalidateSize());
 window.addEventListener("orientationchange", () => setTimeout(() => map.invalidateSize(), 300));
