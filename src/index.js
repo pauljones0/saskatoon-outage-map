@@ -340,7 +340,7 @@ const PAGE = `<!doctype html>
   .head-right { margin-left:auto; display:flex; align-items:center; gap:.4rem; white-space:nowrap; }
   #feedback-btn { border:none; background:transparent; font-size:1.15rem; padding:.2rem; }
   .stat { white-space:nowrap; }
-  .stats { display:flex; gap:1.1rem; align-items:baseline; }
+  .stats { display:flex; gap:clamp(.6rem,3vw,1.1rem); align-items:baseline; font-size:clamp(.72rem,2.6vw,.95rem); }
   @media (max-width:760px){
     header { flex-wrap:wrap; }
     header h1 { order:1; font-size:1.05rem; } .head-right { order:2; }
@@ -356,6 +356,8 @@ const PAGE = `<!doctype html>
   @keyframes spin { to { transform:rotate(360deg); } }
   button { min-height:40px; }
   .card { cursor:pointer; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:.5rem; }
+  .leaflet-top.leaflet-right { z-index:500; }
   #addr-result { width:100%; font-size:.88rem; color:var(--dim); }
   #addr-result b { color:var(--text); }
   main { display:grid; grid-template-columns:360px 1fr; height:calc(100dvh - 132px); }
@@ -413,7 +415,7 @@ const PAGE = `<!doctype html>
     <div class="stat hot"><b id="s-still">–</b> <span>still out</span></div>
     <div class="stat"><b id="s-affected">–</b> <span>affected</span></div>
   </div>
-  <div class="head-right"><span id="updated"></span><button id="feedback-btn" type="button" title="Suggest an improvement" aria-label="Suggest an improvement">🙌</button><button id="auto" type="button" aria-pressed="true" title="Auto-update on — tap to pause" aria-label="Auto-update on, tap to pause">⟳</button></div>
+  <div class="head-right"><span id="updated"></span><button id="feedback-btn" type="button" title="Suggest an improvement" aria-label="Suggest an improvement"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#e6edf3" stroke-width="2" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8z"/></svg></button><button id="auto" type="button" aria-pressed="true" title="Auto-update on — tap to pause" aria-label="Auto-update on, tap to pause">⟳</button></div>
 </header>
 <div class="toolbar">
   <form id="addr-form">
@@ -436,12 +438,6 @@ const PAGE = `<!doctype html>
       <button data-report="out" type="button">⚡ Power is OFF here</button>
       <button data-report="back" type="button">💡 Power is ON here</button>
       <div class="menu-note" id="report-note">Uses your location, or the address you checked.</div>
-    </div>
-  </div>
-  <div class="menu-wrap">
-    <button id="layers-btn" type="button" aria-haspopup="menu" aria-expanded="false">Layers ▾</button>
-    <div class="menu" id="layers-menu" hidden>
-      <button id="heat" type="button" aria-pressed="false">Estimated dark area</button><div class="menu-note">Shades where power is most likely out, using how many customers are out in each area plus neighbour reports.</div>
     </div>
   </div>
   <div id="addr-result" hidden></div>
@@ -529,7 +525,6 @@ async function load(){
     "Updated " + new Date(data.fetchedAt).toLocaleTimeString("en-CA",{hour:"numeric",minute:"2-digit",second:"2-digit"});
 
   const cases = [...data.cases].sort((a,b)=>
-    feederOf(a).localeCompare(feederOf(b)) ||
     (isOut(b)-isOut(a)) || b.curCust-a.curCust || b.initCust-a.initCust);
   layer.clearLayers(); shapes.clear();
   const list = document.getElementById("list");
@@ -553,21 +548,15 @@ async function load(){
       shape = L.circleMarker([c.lat,c.lng], { radius:9, color, weight:2, fillColor:color, fillOpacity:0.5 });
     if (shape){ shape.bindPopup(popup).addTo(layer); shapes.set(c.serial, shape); }
 
-    const group = feederOf(c);
-    if (group !== lastGroup){
-      lastGroup = group;
-      const g = document.createElement("div"); g.className = "group";
-      g.textContent = group; list.appendChild(g);
-    }
     const card = document.createElement("article");
     card.className = "card"; card.style.borderLeftColor = color; if (!out && c.status !== "scheduled" && c.status !== "planned") card.style.opacity = "0.55";
-    card.innerHTML = '<h2><span class="pill" style="background:' + color + '">' +
-      ((c.status === "scheduled" || c.status === "planned") ? esc(c.status) : out ? esc(c.status) : "restored") + "</span>#" + esc(c.serial) +
-      " · " + c.curCust.toLocaleString() + " still out</h2>" +
-      '<div class="feeder">' + esc(c.desc) + "</div>" +
-      '<div class="meta">Out since <b>' + fmtTime(c.outTime) + "</b> (" + ago(c.outTime) + ") · " +
-      c.initCust.toLocaleString() + " affected · cause: <b>" + esc(c.cause || "unknown") + "</b><br>" +
-      "Est. restore: <b>" + fmtTime(c.restoreTime) + "</b>" +
+    const headline = out ? c.curCust.toLocaleString() + " homes still without power"
+      : (c.status === "scheduled" || c.status === "planned") ? "Planned outage · " + c.initCust.toLocaleString() + " homes"
+      : "Power restored";
+    const restore = c.restoreTime ? " · back by <b>" + fmtTime(c.restoreTime) + "</b>" : "";
+    card.innerHTML = '<h2><span class="dot" style="background:' + color + '"></span>' + headline + "</h2>" +
+      '<div class="meta">Out since <b>' + fmtTime(c.outTime) + "</b> (" + ago(c.outTime) + ")" + restore +
+      (c.cause && c.cause.toLowerCase() !== "unknown" ? " · cause: " + esc(c.cause) : "") +
       (c.message ? "<br>" + esc(c.message) : "") + "</div>";
     const activate = () => {
       document.querySelectorAll(".card.active").forEach(e=>e.classList.remove("active"));
@@ -575,30 +564,6 @@ async function load(){
       const s = shapes.get(c.serial);
       if (s){ if (s.getBounds) map.fitBounds(s.getBounds().pad(0.25), { maxZoom: 16 }); else map.setView(s.getLatLng(),15); s.openPopup(); }
     };
-    const btn = document.createElement("button");
-    btn.textContent = "Streets in this area";
-    btn.style.cssText = "margin-top:.45rem;font:inherit;font-size:.82rem;border-radius:999px;border:1px solid #2e3949;background:#1a212d;color:var(--text);padding:.25rem .8rem;cursor:pointer";
-    const detail = document.createElement("div");
-    detail.className = "meta"; detail.style.marginTop = ".45rem";
-    btn.onclick = async (e) => {
-      e.stopPropagation();
-      detail.textContent = "Querying City parcels…";
-      try {
-        const r = await fetch("/outages/parcels?mode=" + mode + "&serial=" + encodeURIComponent(c.serial));
-        const d = await r.json();
-        detail.innerHTML = "<b>" + d.parcelsInPolygon.toLocaleString() + " addresses</b> in this area vs <b>" +
-          d.customersStillOut.toLocaleString() + " customers out</b> — the shaded area is bigger than the part that is actually dark.<br>" +
-          d.streets.map(s => esc(s.street) + (Number.isFinite(s.min) ? " " + s.min + "–" + s.max : "") +
-            " (" + s.parcels + ")").join("<br>");
-      } catch { detail.textContent = "Parcel query failed."; }
-    };
-    card.appendChild(btn); card.appendChild(detail);
-    card.onclick = activate;
-    card.onmouseenter = () => { const s = shapes.get(c.serial);
-      if (s && s.setStyle) s.setStyle({ weight:4, fillOpacity:0.5 }); };
-    card.onmouseleave = () => { const s = shapes.get(c.serial);
-      if (s && s.setStyle) s.setStyle({ weight: out?2.5:1.5, fillOpacity: out?0.32:0.10 }); };
-    if (shape) shape.on("click", () => { activate(); card.scrollIntoView({block:"nearest",behavior:"smooth"}); });
     list.appendChild(card);
   }
   if (!fittedOnce && cases.length){ fittedOnce = true; fitToOutages(); }
@@ -647,7 +612,7 @@ document.getElementById("addr-form").onsubmit = async (e) => {
     document.getElementById("report-note").textContent = "Reporting for: " + q;
     L.marker([lat,lng]).addTo(map).bindPopup(esc(hits[0].display_name)).openPopup();
     map.setView([lat,lng], 15);
-    const inside = lastCases.filter(c => c.polygon.length>=3 && pointInPolygon(lat,lng,c.polygon));
+    const inside = (lastCases||[]).filter(c => c.polygon.length>=3 && pointInPolygon(lat,lng,c.polygon));
     out.innerHTML = inside.length
       ? "<b>" + esc(q) + "</b> is inside " +
         inside.map(c => "case #" + esc(c.serial) + " (" + c.curCust.toLocaleString() + " still out, " + esc(c.desc) + ")").join("; ") + "."
@@ -656,7 +621,7 @@ document.getElementById("addr-form").onsubmit = async (e) => {
 };
 let reportLayer = L.layerGroup().addTo(map);
 let heatLayer = L.layerGroup();
-let heatOn = false, lastReports = [];
+let heatOn = true, lastReports = [];
 function renderHeat(){
   heatLayer.clearLayers();
   if (!heatOn) return;
@@ -695,11 +660,7 @@ function renderHeat(){
       { color, weight:0, fillColor:color, fillOpacity:0.12+0.5*t, interactive:false }).addTo(heatLayer);
   }
 }
-document.getElementById("heat").onclick = (e) => {
-  heatOn = !heatOn;
-  e.currentTarget.setAttribute("aria-pressed", heatOn);
-  if (heatOn){ heatLayer.addTo(map); renderHeat(); } else map.removeLayer(heatLayer);
-};
+heatLayer.addTo(map);
 async function loadReports(){
   try {
     const r = await fetch("/outages/reports"); const d = await r.json();
@@ -721,10 +682,10 @@ function toggleMenu(id){
   for (const m of document.querySelectorAll(".menu"))
     m.hidden = (m.id !== id) ? true : !m.hidden;
   document.getElementById("report-btn").setAttribute("aria-expanded", !document.getElementById("report-menu").hidden);
-  document.getElementById("layers-btn").setAttribute("aria-expanded", !document.getElementById("layers-menu").hidden);
+  
 }
 document.getElementById("report-btn").onclick = () => toggleMenu("report-menu");
-document.getElementById("layers-btn").onclick = () => toggleMenu("layers-menu");
+
 document.addEventListener("click", (e) => {
   if (!e.target.closest(".menu-wrap"))
     document.querySelectorAll(".menu").forEach(m => m.hidden = true);
