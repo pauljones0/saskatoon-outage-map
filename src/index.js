@@ -231,13 +231,23 @@ async function listReports(env) {
   return new Response(rbody, { headers: rheaders });
 }
 async function geocode(url) {
-  const ua = { "User-Agent": "SaskatchewanOutages/1.0 (https://example.com/outages)" };
+  const ua = { "User-Agent": "SaskatchewanOutages/1.0" };
   const q = (url.searchParams.get("q") || "").trim().slice(0, 200);
   let upstream;
   if (q) {
     const limit = Math.min(5, Math.max(1, parseInt(url.searchParams.get("limit") || "1", 10) || 1));
-    upstream = "https://nominatim.openstreetmap.org/search?format=json&limit=" + limit + "&q=" +
-      encodeURIComponent(q + ", Saskatchewan");
+    // Saskatoon first, province fallback: unbounded, "217 Ave E" resolved
+    // to Willow Bunch and the Saskatoon match never appeared.
+    const base = "https://nominatim.openstreetmap.org/search?format=json&limit=" + limit;
+    const local = await fetch(base + "&viewbox=-106.85,52.25,-106.45,52.02&bounded=1&q=" +
+      encodeURIComponent(q + ", Saskatoon"), { headers: ua, cf: { cacheTtl: 86400, cacheEverything: true } });
+    if (local.ok){
+      const hits = await local.json().catch(() => []);
+      if (Array.isArray(hits) && hits.length)
+        return new Response(JSON.stringify(hits), { headers: {
+          "Content-Type": "application/json", "Cache-Control": "public, max-age=86400, s-maxage=86400" } });
+    }
+    upstream = base + "&q=" + encodeURIComponent(q + ", Saskatchewan");
   } else {
     const lat = +url.searchParams.get("lat"), lng = +url.searchParams.get("lng");
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < 49 || lat > 60 || lng < -110 || lng > -101)
@@ -432,7 +442,7 @@ const PAGE = `<!doctype html>
   header h1 { font-size:1.1rem; margin:0; letter-spacing:.01em; }
   .stat b { font-size:1.35rem; font-variant-numeric:tabular-nums; }
   .stat span { white-space:nowrap; color:var(--dim); font-size:.72rem; text-transform:uppercase; letter-spacing:.06em; }
-  .stat.hot b { color:#f87171; }
+  .stat.hot b { color:var(--hot,#f87171); }
   #updated { margin-left:auto; color:var(--dim); font-size:.82rem; }
   .toolbar { position:relative; display:flex; flex-wrap:wrap; gap:.45rem; align-items:center; position:relative; z-index:1200; padding:.5rem 1rem;
              background:var(--panel); border-bottom:1px solid var(--line); }
@@ -474,7 +484,7 @@ const PAGE = `<!doctype html>
   .primary { background:#b45309 !important; border-color:#b45309 !important; color:#fff !important; font-weight:700; }
   .menu-wrap { position:relative; }
   .menu { position:absolute; max-width:calc(100vw - 24px); left:0; top:calc(100% + 6px); z-index:900; display:flex; flex-direction:column;
-          gap:.3rem; background:var(--panel); border:1px solid var(--line); border-radius:14px;
+          gap:.15rem; background:var(--panel); border:1px solid var(--line); border-radius:14px;
           padding:.5rem; box-shadow:0 12px 40px rgba(0,0,0,.6); min-width:210px; max-width:calc(100vw - 24px); }
   .menu[hidden] { display:none; }
   .menu button { text-align:left; border:none; background:transparent; border-radius:10px; padding:.55rem .7rem; }
@@ -523,7 +533,8 @@ const PAGE = `<!doctype html>
   #feedback-form { display:block; } .leaflet-bottom { z-index:500 !important; }
   dialog .dialog-actions button { min-height:44px; padding:.55rem 1.1rem; }
   #auto { border:none; background:transparent; color:#4ade80; font-size:1.15rem; padding:0; width:28px; height:28px; line-height:28px; text-align:center; transform-origin:50% 50%;
-          animation:spin 4s linear infinite; text-shadow:0 0 8px rgba(74,222,128,.8); }
+          text-shadow:0 0 8px rgba(74,222,128,.8); }
+  #auto.busy { animation:spin 1s linear infinite; }
   #auto[aria-pressed="false"] { color:#8b98a9; animation:none; text-shadow:none; }
   @keyframes spin { to { transform:rotate(360deg); } }
   button { min-height:40px; }
@@ -575,7 +586,8 @@ const PAGE = `<!doctype html>
            text-transform:uppercase; color:var(--dim); position:sticky; top:0; background:var(--bg); }
   .card { padding:.65rem 1rem; border-bottom:1px solid #171e29; cursor:pointer; border-left:4px solid transparent; }
   .card:hover, .card.active { background:#161d29; }
-  .card h2 { font-size:.95rem; margin:0 0 .2rem; display:flex; gap:.5rem; align-items:center; flex-wrap:wrap; }
+  .card h2 { font-size:.95rem; margin:0 0 .2rem; display:flex; gap:.55rem; align-items:center; flex-wrap:wrap; }
+  .card h2 .dot { margin-right:0; flex:0 0 auto; }
   .pill { font-size:.66rem; font-weight:800; text-transform:uppercase; letter-spacing:.05em;
           padding:.12rem .5rem; border-radius:999px; color:#0b0e13; }
   .feeder { font-family:ui-monospace,monospace; font-size:.8rem; color:#c4cfdd; }
@@ -614,7 +626,8 @@ const PAGE = `<!doctype html>
     .toolbar button { padding:.4rem .85rem; font-size:.92rem; }
     
     .menu { min-width:0; }
-    .menu button { padding:.7rem .9rem; font-size:1rem; }
+    .menu button { padding:.55rem .9rem; font-size:1rem; min-height:44px; display:flex; align-items:center; }
+    .menu button + button { border-top:1px solid rgba(255,255,255,.08); border-radius:0 0 11px 11px; }
     main { display:block; position:relative; flex:1; min-height:0; }
     #map { position:absolute; inset:0; height:100%; }
     #list { position:absolute; left:0; right:0; bottom:0; max-height:30dvh; overflow-y:auto;
@@ -637,7 +650,7 @@ const PAGE = `<!doctype html>
             background:#3a4658; margin:.5rem auto .2rem; position:sticky; top:.5rem; z-index:2; }
     .legend { display:none; }
     #playbar { gap:.25rem; padding:.35rem .55rem; left:8px; right:8px; }
-    #play-label { font-size:.7rem; max-width:96px; }
+    #play-label { font-size:.68rem; white-space:nowrap; }
     #legend-btn { display:flex; }
     #legend-panel.open { display:block; }
     .card { padding:.6rem .8rem; }
@@ -751,7 +764,23 @@ function cameraPadding(extra = 16){
            paddingBottomRight:[extra, Math.round(bottom)] };
 }
 function fitCamera(bounds, opts = {}){
-  map.fitBounds(bounds, { ...opts, ...cameraPadding() });
+  map.invalidateSize({ pan:false }); // first fit can run pre-layout: size ~0 made getBoundsZoom floor out to zoom 9 centred nowhere
+  const pad = cameraPadding();
+  // Leaflet fitBounds has no zoom floor: province-wide bounds + an expanded
+  // drawer framed at zoom 4 (Edmonton on screen). Floor it, centred in the
+  // visible strip.
+  if (opts.minZoom){
+    const z = map.getBoundsZoom(bounds, false, L.point(
+      pad.paddingTopLeft[0] + pad.paddingBottomRight[0],
+      pad.paddingTopLeft[1] + pad.paddingBottomRight[1]));
+    if (z < opts.minZoom){
+      const c = bounds.getCenter();
+      centerPoint(c.lat, c.lng, opts.minZoom, false);
+      return;
+    }
+    delete opts.minZoom;
+  }
+  map.fitBounds(bounds, { ...opts, ...pad });
 }
 function flyCamera(bounds, opts = {}){
   map.flyToBounds(bounds, { ...opts, ...cameraPadding() });
@@ -892,20 +921,26 @@ async function loadProvince(fly){
     if (mode === "scheduled" ? !planned : planned) continue;
     active++; provinceShown.push(o);
     for (const poly of o.polygons){
-    L.polygon(poly, { pane:"provincePane", color: planned ? "#93c5fd" : "#fca5a5", weight:1.2,
-      dashArray:"5 4", opacity:.75, fillColor: planned ? "#60a5fa" : "#f87171", fillOpacity: planned ? .10 : .07 })
+    const provPoly = L.polygon(poly, { pane:"provincePane", color: planned ? "#93c5fd" : "#fca5a5", weight:1.2,
+      dashArray:"5 4", opacity:.75, fillColor: planned ? "#60a5fa" : "#f87171", fillOpacity: planned ? .10 : .07 });
+    provPoly._baseFill = planned ? .10 : .07;
+    provPoly
       .bindPopup("<b>" + esc(o.region) + "</b><br>" + esc(o.latest) + "<br><i>SaskPower, updated " + esc(o.updated) + "</i>")
       .addTo(provinceLayer);
     bounds.push(...poly);
     }
   }
-  provinceLayer.eachLayer(l => l.setStyle && l.setStyle({ fillOpacity: map.getZoom() >= 14 ? .03 : undefined }));
+  provinceLayer.eachLayer(l => l.setStyle && l.setStyle({ fillOpacity: map.getZoom() >= 14 ? .03 : (l._baseFill ?? .07) }));
   if (!chronoActive) provinceLayer.addTo(map);
   if (fly && bounds.length) flyCamera(bounds);
   if (fly) showToast(active + " SaskPower areas out across Saskatchewan");
   updateHeaderCounts(); appendProvinceCards(); tryFit();
 }
-async function load(){ try { return await loadInner(); } catch(e){ showToast('⚠️ Could not refresh — showing last data'); } }
+async function load(){
+  const a = document.getElementById("auto"); if (a) a.classList.add("busy");
+  try { return await loadInner(); } catch(e){ showToast('⚠️ Could not refresh — showing last data'); }
+  finally { if (a) a.classList.remove("busy"); }
+}
 async function loadInner(){
   const seq = ++loadSeq, modeAtStart = mode;
   const res = await fetch("/outages/api?mode=" + mode);
@@ -939,9 +974,9 @@ async function loadInner(){
         "<br>Ends " + fmtTime(c.restoreTime) +
         "<br><b>" + c.initCust.toLocaleString() + "</b> homes affected"
       : "<br>Out since " + fmtTime(c.outTime) + " (" + ago(c.outTime) + ")" +
-        "<br><b>" + c.curCust.toLocaleString() + "</b> still out of " + c.initCust.toLocaleString() + " affected" +
-        "<br>Est. restore: " + fmtTime(c.restoreTime)) +
-      "<br>Cause: " + esc(c.cause || "unknown") +
+        (c.initCust > c.curCust ? "<br><b>" + c.curCust.toLocaleString() + "</b> still out of " + c.initCust.toLocaleString() + " affected" : "") +
+        (c.restoreTime ? "<br>Est. restore: " + fmtTime(c.restoreTime) : "")) +
+      (c.cause && c.cause.toLowerCase() !== "unknown" ? "<br>Cause: " + esc(c.cause) : "") +
       (c.message ? "<br>" + esc(c.message) : "");
     let shape = null;
     const pairs = currentPairs(c);
@@ -1010,6 +1045,7 @@ function updateHeaderCounts(){
   document.getElementById("s-outages-l").textContent = sched ? "planned" : "outages";
   document.getElementById("s-still-l").textContent = sched ? "SaskPower areas" : "still out";
   document.getElementById("s-affected-l").textContent = sched ? "city homes" : "affected";
+  document.querySelector(".stat.hot").style.setProperty("--hot", sched ? "#60a5fa" : "#f87171");
 }
 // SaskPower planned areas get drawer cards too (Scheduled only): without
 // them the map showed 13 blue areas the list/counts pretended didn't exist.
@@ -1038,18 +1074,28 @@ function appendProvinceCards(){
 function tryFit(){
   if (fittedOnce) { updateResetToast(); return; }
   if (cityLoadedMode !== mode || provinceLoadedMode !== mode) return;
-  fittedOnce = true; fitToOutages();
+  fittedOnce = true; fitToOutages(false);
 }
-function fitToOutages(){
-  const bounds = [];
-  for (const s of shapes.values()) if (s.getBounds) bounds.push(s.getBounds());
+function fitToOutages(full = true){
+  const cityBounds = [];
+  for (const s of shapes.values()) if (s.getBounds) cityBounds.push(s.getBounds());
+  const bounds = [...cityBounds];
   if (provinceLoadedMode === mode)
     provinceLayer.eachLayer(l => { if (l.getBounds) bounds.push(l.getBounds()); });
   if (!bounds.length){ fitBoundsCache = null; fitShapeBounds = []; updateResetToast(); return; }
   fitShapeBounds = bounds;
-  const b = bounds.reduce((a,x)=>a.extend(x));
+  // extend() mutates: union into a clone, or cityBounds[0] silently becomes
+  // the whole-province bounds and the city framing fits that instead.
+  const union = (arr) => arr.reduce((a,x)=>a.extend(x),
+    L.latLngBounds(arr[0].getSouthWest(), arr[0].getNorthEast()));
+  const b = union(bounds);
   fitBoundsCache = b;
-  fitCamera(b, { maxZoom: 15 });
+  // First framing in Current: the city cases, not the whole SaskPower wash
+  // (zoom 7, city polygons invisible). Back-to-outages (full) fits all.
+  if (!full && mode === "current" && cityBounds.length)
+    fitCamera(union(cityBounds), { maxZoom: 15, minZoom: 9 });
+  else
+    fitCamera(b, { maxZoom: 15, minZoom: 6 });
   positionResetToast();
 }
 let fitBoundsCache = null;
@@ -1070,13 +1116,17 @@ function updateResetToast(){
   // shown outage. Show when panned/zoomed away from every outage.
   const framedAll = view.contains(fitBoundsCache);
   const atOutage = map.getZoom() >= 9 && fitShapeBounds.some(b => view.intersects(b));
-  toast.hidden = framedAll || atOutage;
+  const framedWide = map.getZoom() <= 7 && view.intersects(fitBoundsCache);
+  toast.hidden = framedAll || atOutage || framedWide;
 }
 map.on("moveend zoomend", updateResetToast);
+map.on("zoomend", () => provinceLayer.eachLayer(l => l.setStyle &&
+  l.setStyle({ fillOpacity: map.getZoom() >= 14 ? .03 : (l._baseFill ?? .07) })));
 document.getElementById("reset-toast").onclick = () => fitToOutages();
 
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   mode = b.dataset.mode; fittedOnce = false;
+  sheet.classList.remove("collapsed","expanded"); positionPlaybar();
   stopPlayback(); exitChrono(false);
   syncReportVisibility();
   if (map.hasLayer(provinceLayer)) map.removeLayer(provinceLayer);
@@ -1095,7 +1145,7 @@ async function checkAddress(q, hit){
   try {
     let h = hit;
     if (!h){
-      const r = await fetch("/outages/geocode?q=" + encodeURIComponent(q));
+      const r = await fetch("/outages/geocode?v=4&q=" + encodeURIComponent(q));
       const hits = await r.json();
       h = hits && hits[0];
     }
@@ -1202,7 +1252,7 @@ async function showVerdict(lat, lng, label){
   } else if (spIn.length){
     setVerdict("out", "SaskPower outage" + at + " · " + esc(spIn[0].region));
   } else {
-    setVerdict("ok", "No outage reported" + at);
+    setVerdict("ok", "No outage" + at);
   }
 }
 function toggleMenu(id){
@@ -1292,6 +1342,11 @@ handle.addEventListener("pointerup", () => {
   else if (h > window.innerHeight*0.45) sheet.classList.add("expanded");
   drag = null;
   positionPlaybar();
+  // The tap's synthesized click lands on whatever the resized drawer just
+  // revealed under the finger (a card -> fly+popup, or a polygon). Eat it.
+  const eat = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+  document.addEventListener("click", eat, { capture:true, once:true });
+  setTimeout(() => document.removeEventListener("click", eat, { capture:true }), 350);
 });
 function positionPlaybar(){
   const bar = document.getElementById("playbar");
@@ -1299,6 +1354,14 @@ function positionPlaybar(){
   // Sit just above the drawer whatever height it is: never buried under an
   // expanded sheet, never floating mid-map when collapsed.
   bar.style.bottom = (sheet.getBoundingClientRect().height + 12) + "px";
+  // Expanded drawer lifts the playbar into the Legend chip, burying
+  // prev/play under it. Hide the chip while they'd overlap.
+  const lb = document.getElementById("legend-btn");
+  if (lb && !bar.hidden){
+    const overlap = bar.getBoundingClientRect().top < lb.getBoundingClientRect().bottom + 8;
+    lb.style.visibility = overlap ? "hidden" : "";
+    if (overlap) document.getElementById("legend-panel").classList.remove("open");
+  } else if (lb) lb.style.visibility = "";
   if (typeof positionResetToast === "function") positionResetToast();
 }
 window.addEventListener("resize", positionPlaybar);
@@ -1478,7 +1541,7 @@ function updatePlayLabel(){
   const range = document.getElementById("play-range");
   const i = +range.value;
   const ev = timeline[i];
-  document.getElementById("play-label").textContent = !chronoActive ? "Live"
+  document.getElementById("play-label").textContent = !chronoActive ? ""
     : ev ? new Date(ev.t).toLocaleString("en-CA",{timeZone:"America/Regina",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}) +
         (ev.kind === "restored" ? " · restored" : " · " + (ev.count ?? ev.c.curCust).toLocaleString() + " out")
     : "";
@@ -1573,7 +1636,7 @@ addrInput.addEventListener("input", () => {
   const seq = ++suggestSeq;
   suggestTimer = setTimeout(async () => {
     try {
-      const r = await fetch("/outages/geocode?limit=5&q=" + encodeURIComponent(q));
+      const r = await fetch("/outages/geocode?v=4&limit=5&q=" + encodeURIComponent(q));
       const hits = await r.json();
       if (seq !== suggestSeq || document.activeElement !== addrInput) return;
       const seen = new Set(), rows = [];
@@ -1618,6 +1681,7 @@ document.getElementById("addr-locate").onclick = () => {
     btn.classList.remove("busy");
     const { latitude: lat, longitude: lng, accuracy } = pos.coords;
     checkedPoint = { lat, lng }; checkedQuery = ""; checkedLabel = "";
+    addrInput.value = ""; addrClear.hidden = true; hideSuggest();
     syncReportVisibility();
     document.getElementById("report-note").textContent = "Reporting for: your location";
     markPoint(lat, lng, accuracy);
