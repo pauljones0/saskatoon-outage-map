@@ -141,7 +141,7 @@ async function parcels(mode, serial) {
 
 async function ipHash(request) {
   const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ip + ":outages"));
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ip + ":" + (env.REPORT_SALT || "outages")));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
 }
 async function submitReport(request, env) {
