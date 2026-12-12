@@ -361,7 +361,7 @@ const PAGE = `<!doctype html>
 <meta property="og:type" content="website">
 <meta property="og:title" content="Saskatchewan Outages — is your power out?">
 <meta property="og:description" content="Check your address, see who is still out, and report power on or off. A clearer map of the City of Saskatoon's outage data.">
-<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://example.com/outages/og.jpg">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:url" content="https://example.com/outages"><meta property="og:image:alt" content="Saskatchewan outage map"><meta property="og:image" content="https://pauljones0.uk/outages/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Saskatchewan Outages — is your power out?">
 <meta name="twitter:description" content="Check your address, see who is still out, and report power on or off.">
@@ -636,7 +636,7 @@ L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_D
 L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
   { maxZoom:16 }).addTo(map);
 const legend = L.control({ position:"bottomright" });
-const LEGEND_HTML = '<i style="background:#f87171"></i>Still out<br><i style="background:#4ade80"></i>Restored (0 out)<br>' +
+const LEGEND_HTML = '<i style="background:#f87171"></i>Still out<br><i style="background:#4ade80"></i>Restored (timeline only)<br>' +
   '<i style="background:#fbbf24"></i>Planned / scheduled<br>' +
   '<i style="background:rgba(252,165,165,.25);border:1px dashed #fca5a5"></i>SaskPower area<br>' +
   '<i style="background:#60a5fa"></i>SaskPower planned<br><i style="background:#c084fc"></i>Unverified';
@@ -672,6 +672,8 @@ map.createPane("provincePane");
 map.getPane("provincePane").style.zIndex = 350;
 
 let layer = L.layerGroup().addTo(map);
+let chronoLayer = L.layerGroup(), chronoActive = false;
+let historyBySerial = null, historyPromise = null;
 let mode = "current", shapes = new Map(), lastCases = [], fittedOnce = false;
 
 function parseCityTime(s) {
@@ -698,7 +700,17 @@ function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&l
 function feederOf(c){ return (c.desc || "").split("_")[0] || "Unknown area"; }
 function isOut(c){ return c.curCust > 0; }
 function polyOf(c){ return (c.polygons && c.polygons[0]) || c.polygon || []; }
-function inCase(lat,lng,c){ return (c.polygons||[c.polygon||[]]).some(p=>p.length>=3 && pointInPolygon(lat,lng,p)); }
+function ringPairs(c){ return (c.polygons||[]).map((ring,i)=>({ ring, t:String((c.types||[])[i] ?? "") })).filter(p=>p.ring.length>=3); }
+// Current view = current state only: TYPE=1 rings are the restored portion of
+// a partially-restored case (changed green); they belong to the chronological
+// view only, never Current. Fall back to all rings if no still-out ring exists.
+function currentPairs(c){
+  const pairs = ringPairs(c);
+  if (mode !== "current" || c.curCust <= 0) return pairs;
+  const cur = pairs.filter(p => p.t !== "1");
+  return cur.length ? cur : pairs;
+}
+function inCase(lat,lng,c){ return currentPairs(c).some(p=>pointInPolygon(lat,lng,p.ring)); }
 function headlinePopup(c){ return c.curCust > 0 ? c.curCust.toLocaleString() + " homes still without power" : (c.status==="scheduled"||c.status==="planned") ? "Planned outage" : "Power restored"; }
 function colorOf(c){
   if (c.status === "scheduled" || c.status === "planned") return "#fbbf24";
@@ -727,9 +739,9 @@ async function loadProvince(fly){
   let active = 0;
   for (const o of d.outages){
     if (/restored/i.test(o.latest)) continue;
-    active++;
     const planned = /^planned$/i.test(o.planned);
     if (mode === "scheduled" ? !planned : planned) continue;
+    active++;
     for (const poly of o.polygons){
     L.polygon(poly, { pane:"provincePane", color: planned ? "#93c5fd" : "#fca5a5", weight:1.2,
       dashArray:"5 4", opacity:.75, fillColor: planned ? "#60a5fa" : "#f87171", fillOpacity: planned ? .10 : .07 })
@@ -738,7 +750,7 @@ async function loadProvince(fly){
     bounds.push(...poly);
     }
   }
-  provinceLayer.addTo(map);
+  if (!chronoActive) provinceLayer.addTo(map);
   if (fly && bounds.length) map.flyToBounds(bounds, { padding:[20,20] });
   if (fly) showToast(active + " SaskPower areas out across Saskatchewan");
 }
@@ -776,17 +788,16 @@ async function loadInner(){
       "<br>Est. restore: " + fmtTime(c.restoreTime) +
       (c.message ? "<br>" + esc(c.message) : "");
     let shape = null;
-    const rings = (c.polygons||[]).filter(p=>p.length>=3);
-    if (rings.length){
+    const pairs = currentPairs(c);
+    if (pairs.length){
       shape = L.layerGroup();
-      rings.forEach((ring,i)=>{
-        const t = String((c.types||[])[i] ?? "");
+      pairs.forEach(({ring,t})=>{
         const rc = t === "1" ? "#4ade80" : t === "2" ? "#f87171" : color;
         const rout = t === "2" ? true : t === "1" ? false : out;
         L.polygon(ring, { color: rc, weight: rout?2.5:1.5, fillColor: rc,
           fillOpacity: rout?0.32:0.10, opacity: rout?0.95:0.55 }).addTo(shape);
       });
-      shape.getBounds = () => L.latLngBounds(rings.flat());
+      shape.getBounds = () => L.latLngBounds(pairs.map(p=>p.ring).flat());
       shape.setStyle = (st) => shape.eachLayer(l=>l.setStyle && l.setStyle(st));
       shape.openPopup = () => { const f = shape.getLayers()[0]; if (f) f.openPopup(); };
       shape.bindPopup = (p) => { shape.eachLayer(l=>l.bindPopup(p)); return shape; };
@@ -833,6 +844,7 @@ async function loadInner(){
 function fitToOutages(){
   const bounds = [];
   for (const s of shapes.values()) if (s.getBounds) bounds.push(s.getBounds());
+  provinceLayer.eachLayer(l => { if (l.getBounds) bounds.push(l.getBounds()); });
   if (!bounds.length) return;
   const b = bounds.reduce((a,x)=>a.extend(x));
   fitBoundsCache = b;
@@ -853,6 +865,7 @@ document.getElementById("reset-toast").onclick = () => fitToOutages();
 
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   mode = b.dataset.mode; fittedOnce = false;
+  stopPlayback(); exitChrono();
   document.getElementById("addr-result").hidden = true;
   document.querySelectorAll("[data-mode]").forEach(x=>x.setAttribute("aria-pressed", x===b));
   load(); loadProvince().catch(()=>{});
