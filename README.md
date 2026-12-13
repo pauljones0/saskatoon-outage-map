@@ -13,16 +13,16 @@ single Cloudflare Worker. No build step, no framework.
 ## Using the map
 
 - **City-first & province toggle**: loads framed on Saskatoon Light & Power
-  with a **View province** button (and city cluster pill) to zoom out
-  across all of Saskatchewan. The header keeps the live city feed (`SL&P ·
+  with a **Province · N** / **Saskatoon** map toggle chip to zoom out
+  across all of Saskatchewan (and zoom back in). The header keeps the live city feed (`SL&P ·
   live`, 60s updates) clearly separated from provincial SaskPower counts
   (`2–3h` regional updates), and turns green when Saskatoon is clear.
-- **Current** shows active outages across Saskatchewan: solid red/purple
+- **Now** shows active outages across Saskatchewan: solid red/purple
   Saskatoon polygons (flat-filled so overlapping outages don't
   double-darken) alongside pale dashed SaskPower regional areas. The header
   tracks live city outages, homes without power, and homes affected in the
   last 6 hours.
-- **Scheduled** shows planned outages grouped clearly by utility (Saskatoon
+- **Planned** shows scheduled outages grouped clearly by utility (Saskatoon
   city work above SaskPower planned areas), sorted soonest first, with
   expired SaskPower items filtered automatically.
 - **Timeline**: the 26-bin density bar at the bottom scrubs through the
@@ -47,7 +47,7 @@ single Cloudflare Worker. No build step, no framework.
 - **Feedback**: the chat-bubble icon suggests improvements to the site
   itself. Stored privately, one per IP per hour.
 - **Responsive across viewports**: bottom sheet drawer on portrait phones
-  (drag to resize/collapse to a 49px handle or tap cards for collision-free
+  (drag to resize/collapse to a 55px handle or tap cards for collision-free
   popups), side rail on short landscape (`844×390`) and portrait tablets
   (`768×1024`) with a toggleable Legend chip, and a full-height sidebar on
   desktop. The rotating refresh icon shows auto-update is on (60s); tap it
@@ -60,8 +60,8 @@ single Cloudflare Worker. No build step, no framework.
   cases are de-duplicated by serial so homes aren't double-counted;
   per-ring `TYPE` codes separate still-out pockets from restored portions.
 - **SaskPower feed**: the public outage JSON + KML from saskpower.com,
-  integrated into the same Current/Scheduled views (planned areas only in
-  Scheduled). SaskPower publishes no customer counts for unplanned areas,
+  integrated into the same Now/Planned views (planned areas only in
+  Planned). SaskPower publishes no customer counts for unplanned areas,
   so those never inflate the header numbers.
 - **Share links**: mode, scrubbed timeline moment, and a hand-moved
   camera live in the URL (`?mode=scheduled`, `?t=<epoch seconds>`,
