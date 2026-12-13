@@ -167,7 +167,7 @@ async function apiInner(mode, env) {
   return new Response(body, { headers });
 }
 
-// Header counters, split by question (kimi+vibe consensus):
+// Header counters, split by question:
 // outages/stillOut = live only, decrement the moment curCust hits 0, so the
 // header matches the red areas/cards on screen. affected = storm scale:
 // active cases plus restored within 6h of restoring, then it ages out and
@@ -1067,357 +1067,609 @@ const PAGE = `<!doctype html>
 <title>Saskatchewan Outages</title>
 <link rel="stylesheet" href="/outages/leaflet-1.9.4.css">
 <style>
-  :root { color-scheme: dark; --bg:#0c0f14; --panel:#12161e; --line:#232b38; --text:#e8ecf2; --dim:#8d99ab; }
+  :root {
+    color-scheme:dark; --bg:#080d14; --panel:#0e1621; --raised:#141f2d;
+    --line:rgba(148,163,184,.16); --text:#f4f7fb; --muted:#94a3b8;
+    --red:#fb7185; --green:#34d399; --blue:#60a5fa; --amber:#fbbf24; --purple:#c084fc;
+    --compact-layout:mobile;
+  }
   * { box-sizing:border-box; }
-  html,body { height:100dvh; overflow:hidden; overscroll-behavior:none; }
-  .head-right { grid-row:1; grid-column:3; }
-  #pull-ind { position:fixed; left:50%; top:8px; transform:translateX(-50%) translateY(-160%); z-index:1300;
-    background:rgba(22,28,38,.92); border:1px solid rgba(255,255,255,.16); border-radius:999px;
-    padding:.45rem 1rem; font-weight:600; transition:transform .18s ease; pointer-events:none; white-space:nowrap; }
-  #pull-ind.show { transform:translateX(-50%) translateY(0); }
-  @media (max-width:760px){ #updated { display:none; } }
-  @media (max-width:380px){
-    header { padding:.45rem .6rem; gap:.15rem .55rem; }
-    #logo-title { font-size:.92rem; }
-    .stats { gap:.55rem !important; }
-    .stat b { font-size:1rem; }
-    .stat span { font-size:.6rem; letter-spacing:.03em; }
-    .toolbar { padding:.45rem .6rem; }
-    .toolbar input { padding-right:8.4rem !important; }
-    .seg { max-width:calc(100vw - 76px); overflow-x:auto; scrollbar-width:none; }
-    .seg::-webkit-scrollbar { display:none; }
-    .seg button { padding:.45rem .55rem; min-height:40px; white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
-  }
-  body { margin:0; font:15px/1.45 system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); display:flex; flex-direction:column; }
-  header { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem 1.4rem; padding:.65rem 1rem;
-           background:var(--panel); border-bottom:1px solid var(--line); }
-  header h1 { font-size:1.1rem; margin:0; letter-spacing:.01em; }
-  .stat b { font-size:1.35rem; font-variant-numeric:tabular-nums; }
-  .stat span { white-space:nowrap; color:var(--dim); font-size:.72rem; text-transform:uppercase; letter-spacing:.06em; }
-  .stat.hot b { color:var(--hot,#f87171); }
-  #updated { margin-left:auto; color:var(--dim); font-size:.82rem; }
-  .toolbar { position:relative; display:flex; flex-wrap:wrap; gap:.45rem; align-items:center; position:relative; z-index:1200; padding:.5rem 1rem;
-             background:var(--panel); border-bottom:1px solid var(--line); }
-  .toolbar button, .toolbar input { font:inherit; border-radius:999px; border:1px solid #2e3949;
-    background:#1a212d; color:var(--text); padding:.34rem .95rem; }
-  .toolbar button { cursor:pointer; }
-  .toolbar button[aria-pressed="true"] { background:#2563eb; border-color:#2563eb; color:#fff; }
-  .toolbar form { display:flex; gap:.45rem; flex:1 1 260px; }
-  .toolbar input { flex:1; min-width:0; font-size:1rem; padding:.62rem 1rem .62rem 3.15rem; width:100%; box-sizing:border-box; }
-  .addr-wrap { position:relative; flex:1; min-width:0; display:flex; }
-  #addr-locate { position:absolute; left:4px; top:50%; transform:translateY(-50%);
-    width:40px; height:40px; border:none; background:rgba(96,165,250,.16); color:#93c5fd;
-    padding:0; min-height:0; display:flex; align-items:center; justify-content:center;
-    border-radius:999px; cursor:pointer; }
-  #addr-locate:hover { background:rgba(96,165,250,.28); }
-  #addr-locate.busy svg { animation:spin 1s linear infinite; }
-  #addr-clear { position:absolute; right:5.3rem; top:50%; transform:translateY(-50%);
-    width:40px; height:40px; border:none; background:transparent; color:var(--dim);
-    font-size:1rem; padding:0; min-height:0; border-radius:999px; cursor:pointer; }
-  #addr-clear:hover { color:var(--text); background:rgba(255,255,255,.08); }
-  #addr-clear[hidden] { display:none; }
-  #addr::-webkit-search-cancel-button { -webkit-appearance:none; appearance:none; }
-  #addr-suggest { position:absolute; left:0; right:0; top:calc(100% + 6px); z-index:1300;
-    display:flex; flex-direction:column; gap:2px; background:rgba(18,24,34,.97);
-    border:1px solid rgba(255,255,255,.14); border-radius:16px; padding:.35rem;
-    box-shadow:0 16px 44px rgba(0,0,0,.65); }
-  #addr-suggest[hidden] { display:none; }
-  #addr-suggest button { text-align:left; border:none; background:transparent; color:var(--text);
-    border-radius:11px; padding:.6rem .7rem; font-size:.95rem; min-height:44px; cursor:pointer;
-    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  #addr-suggest button:hover, #addr-suggest button:focus-visible { background:rgba(96,165,250,.16); }
-  #addr-check { position:absolute; right:4px; top:50%; transform:translateY(-50%);
-    border:none; background:#2563eb; color:#fff; border-radius:999px; padding:.45rem .95rem; min-height:40px; font-weight:600; }
-  .toolbar input { padding-right:8.4rem !important; }
-  #addr-check:disabled { opacity:.65; cursor:wait; }
-  .seg { position:absolute; z-index:800; left:12px; top:calc(100% + 10px); display:flex; background:rgba(22,28,38,.78) !important; backdrop-filter:blur(12px); background:#1a212d; border:1px solid #2e3949; border-radius:999px; padding:2px; }
-  .seg button { border:none; background:transparent; padding:.45rem .9rem; min-height:40px; }
-  .seg button[aria-pressed="true"] { background:#2563eb; color:#fff; }
-  .primary { background:#b45309 !important; border-color:#b45309 !important; color:#fff !important; font-weight:700; }
-  .menu-wrap { position:relative; }
-  .menu { position:absolute; max-width:calc(100vw - 24px); left:0; top:calc(100% + 6px); z-index:900; display:flex; flex-direction:column;
-          gap:.15rem; background:var(--panel); border:1px solid var(--line); border-radius:14px;
-          padding:.5rem; box-shadow:0 12px 40px rgba(0,0,0,.6); min-width:210px; max-width:calc(100vw - 24px); }
-  .menu[hidden] { display:none; }
-  .menu button { text-align:left; border:none; background:transparent; border-radius:10px; padding:.55rem .7rem; min-height:44px; }
-  .menu button:hover, .menu button[aria-pressed="true"] { background:rgba(255,255,255,.09); }
-  .menu { background:rgba(17,23,33,.97); backdrop-filter:blur(14px) saturate(1.4);
-          border:1px solid rgba(255,255,255,.14); border-radius:16px; padding:.35rem;
-          left:auto; right:0; width:min(300px, calc(100vw - 24px)); }
-  .menu .menu-note { order:-1; font-size:.85rem; color:#a7b3c4; padding:.45rem .7rem .3rem; }
-  .menu .menu-note b { color:var(--text); }
-  .leaflet-bar { border:none !important; border-radius:12px !important; overflow:hidden;
-          box-shadow:0 4px 18px rgba(0,0,0,.5) !important; }
-  .leaflet-bar a { background:rgba(22,28,38,.82) !important; color:#e6edf3 !important;
-          backdrop-filter:blur(14px); border:none !important; width:40px !important; height:40px !important;
-          line-height:40px !important; font-size:18px !important; }
-  .leaflet-bar a:first-child { border-bottom:1px solid rgba(255,255,255,.12) !important; }
-  .leaflet-control-attribution { background:rgba(13,17,23,.7) !important; color:#8b98a9 !important; font-size:10px !important; }
-  .leaflet-control-attribution a { color:#8b98a9 !important; }
-  .legend-note { margin-top:.45rem; max-width:210px; color:var(--dim); font-size:.72rem; line-height:1.35; }
-  @media (max-width:760px){ .leaflet-bottom.leaflet-right { bottom:calc(30dvh + 64px); } }
-  .menu-note { font-size:.78rem; color:var(--dim); padding:.2rem .4rem; }
-  dialog { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:18px;
-           padding:1.2rem; width:min(480px, calc(100vw - 32px)); box-shadow:0 24px 80px rgba(0,0,0,.7); }
-  dialog::backdrop { background:rgba(0,0,0,.6); backdrop-filter:blur(3px); }
-  dialog h2 { margin:0 0 .8rem; font-size:1.1rem; }
-  #feedback-error { color:#f87171; margin:.5rem 0 0; }
-  #reset-toast { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(30dvh + 72px); z-index:950;
-    background:rgba(22,28,38,.88); backdrop-filter:blur(14px); color:var(--text);
-    border:1px solid rgba(255,255,255,.14); border-radius:999px; padding:.55rem 1.1rem;
-    box-shadow:0 10px 34px rgba(0,0,0,.55); font-weight:600; }
-  @media (min-width:761px){ #reset-toast { bottom:28px; } }
-  dialog textarea { width:100%; box-sizing:border-box; background:#0d1117; color:var(--text);
-           border:1px solid #2e3949; border-radius:12px; padding:.7rem; font:inherit; resize:vertical; }
-  .dialog-actions { display:flex; justify-content:flex-end; gap:.5rem; margin-top:.9rem; }
-  :focus-visible { outline:2px solid #60a5fa; outline-offset:2px; }
-  .logo { width:30px; height:30px; vertical-align:-8px; margin-right:.35rem; }
-  header { display:grid; grid-template-columns:auto 1fr auto; align-items:center; column-gap:.6rem; } .stats{grid-column:1/-1;}
-  header h1 { grid-column:1/3; white-space:nowrap; }
-  .head-right { margin-left:auto; display:flex; align-items:center; gap:.1rem; white-space:nowrap; height:40px; } .head-right > * { display:flex; align-items:center; justify-content:center; height:40px; min-width:40px; }
-  #feedback-btn { border:none; background:transparent; font-size:1.15rem; padding:.2rem; width:40px; height:40px; min-height:40px; }
-  .stat { white-space:nowrap; text-align:center; }
-  .stats { display:flex; flex-wrap:nowrap; white-space:nowrap; gap:clamp(.6rem,3vw,1.1rem); align-items:baseline; font-size:clamp(.72rem,2.6vw,.95rem); }
-  @media (max-width:760px){
-    header { flex-wrap:wrap; }
-    header h1 { order:1; font-size:clamp(.95rem,4.5vw,1.15rem); } .logo{width:24px;height:24px;vertical-align:-6px;} .head-right { order:2; }
-    #updated { font-size:.72rem; }
-    .stats { order:3; flex-basis:100%; gap:.9rem; }
-    .stat { font-size:.8rem; } .stat b { font-size:1rem; }
-  }
-  #feedback-form { display:block; } .leaflet-bottom { z-index:500 !important; }
-  dialog .dialog-actions button { min-height:44px; padding:.55rem 1.1rem; }
-  #auto { border:none; background:transparent; color:#4ade80; font-size:1.15rem; padding:0; width:40px; height:40px; min-height:40px; line-height:40px; text-align:center; transform-origin:50% 50%;
-          text-shadow:0 0 8px rgba(74,222,128,.8); }
-  #auto[aria-pressed="true"] { animation:spin 3s linear infinite; }
-  #auto[aria-pressed="true"].busy { animation-duration:.7s; }
-  @media (prefers-reduced-motion: reduce){ #auto[aria-pressed="true"]{ animation-duration:6s; } }
-  #auto[aria-pressed="false"] { color:#8b98a9; animation:none; text-shadow:none; }
-  @keyframes spin { to { transform:rotate(360deg); } }
-  button { min-height:40px; }
-  .card { cursor:pointer; }
-  #toast { position:fixed; left:50%; bottom:calc(30dvh + 76px); transform:translateX(-50%) translateY(20px);
-    background:rgba(22,28,38,.92); backdrop-filter:blur(14px); color:var(--text); z-index:1200;
-    border:1px solid rgba(255,255,255,.14); border-radius:16px; padding:.6rem 1rem; font-weight:600;
-    opacity:0; pointer-events:none; transition:all .3s ease; white-space:normal; max-width:calc(100vw - 24px); text-align:center; }
-  #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
-  #playbar { position:absolute; left:12px; right:12px; bottom:calc(30dvh + 14px); z-index:900;
-    display:grid; grid-template-columns:40px 40px 40px 1fr auto;
-    grid-template-areas:"prev play next track live" "label label label label label";
-    align-items:center; gap:0 .25rem; background:rgba(18,22,30,.94); backdrop-filter:blur(14px);
-    border:1px solid rgba(255,255,255,.12); border-radius:18px; padding:.3rem .6rem .35rem;
-    box-shadow:0 8px 28px rgba(0,0,0,.45); }
-  #playbar[hidden] { display:none; }
-  #play-prev { grid-area:prev; } #play-btn { grid-area:play; } #play-next { grid-area:next; }
-  #play-btn, .play-nav { border:none; background:transparent; color:var(--text); width:40px; height:40px;
-    min-height:40px; padding:0; display:flex; align-items:center; justify-content:center; cursor:pointer;
-    border-radius:10px; -webkit-tap-highlight-color:transparent; }
-  #play-btn:active, .play-nav:active { background:rgba(255,255,255,.08); }
-  .play-nav:disabled { opacity:.3; cursor:default; }
-  #play-live { grid-area:live; border:1px solid rgba(74,222,128,.55); background:rgba(74,222,128,.16); color:#4ade80;
-    border-radius:999px; padding:.45rem .75rem; font-size:.75rem; font-weight:700; min-height:40px;
+  html,body { width:100%; height:100dvh; overflow:hidden; overscroll-behavior:none; }
+  body { margin:0; display:flex; flex-direction:column; background:var(--bg); color:var(--text);
+    font:15px/1.45 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+  button,input,textarea { font:inherit; }
+  button { min-height:40px; cursor:pointer; -webkit-tap-highlight-color:transparent; }
+  button:disabled { cursor:default; }
+  [hidden] { display:none !important; }
+  :focus-visible { outline:3px solid #7dd3fc; outline-offset:3px; }
+
+  header { position:relative; z-index:1100; display:grid; grid-template-columns:auto minmax(0,1fr) auto;
+    align-items:center; gap:12px 24px; padding:10px 16px; background:linear-gradient(120deg,#101a27,#0c131d);
+    border-bottom:1px solid var(--line); }
+  #logo-title { grid-column:1; grid-row:1; display:flex; align-items:center; min-width:0; min-height:44px;
+    margin:0; color:var(--text); font-size:20px; font-weight:720; letter-spacing:-.035em;
     white-space:nowrap; cursor:pointer; }
-  #play-live.scrubbed { border-color:rgba(248,113,113,.6); background:rgba(248,113,113,.16); color:#f87171; }
+  .logo { flex:0 0 auto; width:34px; height:34px; margin-right:10px; }
+  .brand-short { display:none; }
+  .city-pulse { grid-column:2; grid-row:1; display:flex; align-items:center; justify-content:center;
+    gap:20px; min-width:0; }
+  .feed-label { flex:0 1 auto; min-width:0; color:#c6d2e2; font-size:12px; font-weight:650; line-height:1.35; }
+  .feed-label > span:first-child { display:flex; align-items:center; gap:7px; color:var(--text); }
+  .feed-name-short { display:none; }
+  .feed-detail { display:block; margin-top:2px; color:var(--muted); font-size:11px; font-weight:500; }
+  .live-dot { display:inline-block; flex:0 0 auto; width:7px; height:7px; border-radius:50%;
+    background:var(--green); box-shadow:0 0 0 4px rgba(52,211,153,.1); }
+  body.scrubbing .live-dot,body.scheduled .live-dot { background:var(--amber); box-shadow:0 0 0 4px rgba(251,191,36,.1); }
+  .stats { display:grid; grid-template-columns:repeat(3,minmax(76px,1fr)); gap:8px; min-width:300px; }
+  .stat { min-width:0; padding:4px 10px; text-align:left; border-left:1px solid var(--line); }
+  .stat b { display:block; color:var(--text); font-size:22px; line-height:1.05; font-variant-numeric:tabular-nums;
+    letter-spacing:-.035em; }
+  .stat.hot b { color:var(--hot,var(--red)); }
+  .stat span { display:block; margin-top:4px; color:var(--muted); font-size:10px; line-height:1.2;
+    font-weight:650; letter-spacing:.055em; text-transform:uppercase; overflow-wrap:normal; }
+  .head-right { grid-column:3; grid-row:1; display:flex; align-items:center; justify-content:flex-end;
+    gap:4px; white-space:nowrap; }
+  #updated { display:block; margin-top:2px; color:var(--muted); font-size:10px; font-weight:500;
+    font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .head-right > * { display:flex; align-items:center; justify-content:center; }
+  .gh-link,#feedback-btn,#auto { width:44px; height:44px; min-width:44px; min-height:44px; border:0;
+    border-radius:12px; background:transparent; color:var(--muted); }
+  .gh-link:hover,#feedback-btn:hover,#auto:hover { background:rgba(255,255,255,.06); color:var(--text); }
+  #auto[aria-pressed="true"] { color:var(--green); }
+  #auto[aria-pressed="false"] { color:var(--muted); }
+  #auto.busy svg { animation:spin .8s linear infinite; }
+  #auto svg { display:block; margin:auto; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+
+  .toolbar { position:relative; z-index:1050; display:grid; grid-template-columns:minmax(280px,1fr) auto;
+    align-items:center; gap:10px 16px; padding:10px 16px; background:#0e1621;
+    border-bottom:1px solid var(--line); box-shadow:0 8px 28px rgba(0,0,0,.18); }
+  #addr-form { min-width:0; width:100%; max-width:660px; }
+  .addr-wrap { position:relative; display:flex; min-width:0; }
+  #addr { width:100%; min-width:0; height:48px; padding:0 124px 0 50px; border:1px solid #2b3a4d;
+    border-radius:14px; outline:0; background:#151f2c; color:var(--text); font-size:16px;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.025); }
+  #addr::placeholder { color:#8392a7; }
+  #addr:focus { border-color:#60a5fa; box-shadow:0 0 0 3px rgba(96,165,250,.14); }
+  #addr::-webkit-search-cancel-button { appearance:none; }
+  #addr-locate,#addr-clear,#addr-check { position:absolute; top:50%; transform:translateY(-50%);
+    display:flex; align-items:center; justify-content:center; border:0; color:var(--text); }
+  #addr-locate { left:4px; width:40px; height:40px; min-height:40px; border-radius:11px;
+    background:rgba(96,165,250,.12); color:#8ec5ff; }
+  #addr-locate:hover { background:rgba(96,165,250,.22); }
+  #addr-locate.busy svg { animation:spin .8s linear infinite; }
+  #addr-clear { right:80px; width:40px; height:40px; min-height:40px; border-radius:11px;
+    background:transparent; color:var(--muted); font-size:17px; }
+  #addr-clear:hover { background:rgba(255,255,255,.07); color:var(--text); }
+  #addr-check { right:4px; min-width:72px; height:40px; min-height:40px; padding:0 16px;
+    border-radius:11px; background:#2774e6; font-weight:750; }
+  #addr-check:hover { background:#3783f2; }
+  #addr-check:disabled { opacity:.65; cursor:wait; }
+  #addr-suggest { position:absolute; top:calc(100% + 8px); left:0; right:0; z-index:1400;
+    display:flex; flex-direction:column; gap:3px; padding:6px; overflow:hidden; border:1px solid #34465d;
+    border-radius:16px; background:rgba(14,22,33,.985); box-shadow:0 20px 60px rgba(0,0,0,.65); }
+  #addr-suggest::before { content:"SUGGESTED ADDRESSES"; padding:7px 10px 4px; color:var(--muted);
+    font-size:10px; font-weight:750; letter-spacing:.09em; }
+  #addr-suggest button { width:100%; min-height:44px; padding:10px 12px; overflow:hidden; border:0;
+    border-radius:10px; background:transparent; color:var(--text); text-align:left; white-space:nowrap;
+    text-overflow:ellipsis; }
+  #addr-suggest button:hover,#addr-suggest button:focus-visible,#addr-suggest button[aria-selected="true"] {
+    background:rgba(96,165,250,.15); }
+  .toolbar-controls { display:flex; align-items:center; justify-content:flex-end; gap:10px; min-width:0; }
+  .seg { display:flex; flex:0 0 auto; padding:3px; border:1px solid #2a394b; border-radius:13px;
+    background:#111b28; }
+  .seg button { min-height:40px; padding:0 16px; border:0; border-radius:10px; background:transparent;
+    color:#aab8ca; font-size:13px; font-weight:700; white-space:nowrap; }
+  .seg button[aria-pressed="true"] { background:#2774e6; color:#fff; box-shadow:0 2px 8px rgba(39,116,230,.3); }
+  #region-focus { display:flex; align-items:center; justify-content:center; gap:7px; min-height:44px;
+    padding:0 13px; border:1px solid #2a394b; border-radius:13px; background:#111b28; color:#d5dfeb;
+    font-size:12px; font-weight:700; white-space:nowrap; }
+  #region-focus:hover { border-color:#47617e; background:#182536; }
+  #region-focus svg { color:#8ec5ff; }
+  .verdict-row { grid-column:1/-1; display:flex; align-items:stretch; gap:10px; min-width:0; }
+  .verdict-row:has(#addr-result[hidden]) { display:none; }
+  #addr-result { flex:1; display:flex; align-items:flex-start; gap:11px; min-width:0; padding:12px 14px;
+    border:1px solid #2b3a4d; border-radius:16px; background:linear-gradient(115deg,rgba(21,32,46,.98),rgba(15,23,34,.98));
+    color:var(--text); font-size:13px; line-height:1.4; }
+  #addr-result .vdot { flex:0 0 auto; width:11px; height:11px; margin-top:5px; border-radius:50%;
+    background:var(--muted); box-shadow:0 0 0 5px rgba(148,163,184,.08); }
+  #addr-result.v-out { border-color:rgba(251,113,133,.38); background:linear-gradient(115deg,rgba(76,29,40,.42),rgba(19,27,39,.98)); }
+  #addr-result.v-out .vdot { background:var(--red); box-shadow:0 0 0 5px rgba(251,113,133,.12); }
+  #addr-result.v-ok { border-color:rgba(52,211,153,.32); }
+  #addr-result.v-ok .vdot { background:var(--green); box-shadow:0 0 0 5px rgba(52,211,153,.1); }
+  #addr-result.v-warn { border-color:rgba(251,191,36,.35); }
+  #addr-result.v-warn .vdot { background:var(--amber); }
+  #addr-result.v-info .vdot { background:var(--blue); }
+  .verdict-copy { flex:1; min-width:0; }
+  .verdict-kicker { margin-bottom:3px; color:#a8bad0; font-size:10px; font-weight:800;
+    letter-spacing:.085em; text-transform:uppercase; }
+  .verdict-title { display:block; font-size:18px; line-height:1.25; letter-spacing:-.015em; }
+  .verdict-place { margin-top:2px; color:#c2cfde; }
+  .verdict-facts { display:flex; flex-wrap:wrap; gap:6px; margin-top:9px; }
+  .verdict-fact { padding:5px 8px; border:1px solid rgba(148,163,184,.14); border-radius:8px;
+    background:rgba(255,255,255,.035); color:#c2cfde; font-size:12px; }
+  .verdict-fact b { color:#fff; font-variant-numeric:tabular-nums; }
+  .verdict-note { margin-top:8px; color:#c2cfde; font-size:12px; }
+  .verdict-reports { margin-top:7px; color:#c8a7ef; font-size:11px; }
+  .verdict-actions { display:flex; flex-wrap:wrap; gap:7px; margin-top:10px; }
+  .verdict-actions a { display:inline-flex; align-items:center; min-height:40px; padding:7px 11px;
+    border:1px solid rgba(255,255,255,.16); border-radius:10px; color:#fff; background:rgba(255,255,255,.06);
+    font-size:12px; font-weight:750; text-decoration:none; }
+  .verdict-actions a:hover { background:rgba(255,255,255,.12); }
+  .menu-wrap { position:relative; flex:0 0 auto; align-self:flex-start; }
+  #report-btn { min-height:44px; padding:0 16px; border:1px solid #d97706; border-radius:13px;
+    background:#b45309; color:#fff; font-weight:800; white-space:nowrap; }
+  #report-btn:hover { background:#c2610c; }
+  .menu { position:absolute; top:calc(100% + 8px); right:0; z-index:1450; display:flex; flex-direction:column;
+    width:min(300px,calc(100vw - 24px)); padding:6px; overflow:hidden; border:1px solid #34465d;
+    border-radius:16px; background:rgba(14,22,33,.99); box-shadow:0 20px 60px rgba(0,0,0,.68); }
+  .menu button { min-height:46px; padding:10px 12px; border:0; border-radius:10px; background:transparent;
+    color:var(--text); text-align:left; font-weight:700; }
+  .menu button:hover,.menu button:focus-visible { background:rgba(96,165,250,.15); }
+  .menu-note { padding:8px 12px 10px; border-bottom:1px solid var(--line); color:var(--muted); font-size:12px; }
+  .menu-note b { color:var(--text); }
+
+  main { position:relative; display:grid; grid-template-columns:340px minmax(0,1fr); flex:1; min-height:0; }
+  #map { grid-column:2; grid-row:1; min-width:0; min-height:0; background:#111820; }
+  #sheet { grid-column:1; grid-row:1; display:flex; flex-direction:column; min-width:0; min-height:0;
+    overflow:hidden; border-right:1px solid var(--line); background:#0c131d; }
+  .sheet-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:16px 16px 12px;
+    border-bottom:1px solid var(--line); }
+  .sheet-head strong { display:block; font-size:15px; }
+  .eyebrow { display:block; margin-bottom:3px; color:var(--muted); font-size:9px; font-weight:800;
+    letter-spacing:.12em; }
+  #list-count { padding:4px 8px; border:1px solid var(--line); border-radius:999px; color:#c2cfde;
+    font-size:11px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  #handle { display:none; }
+  #list { flex:1; min-height:0; padding:0 0 24px; overflow-y:auto; overscroll-behavior:contain;
+    scroll-padding-top:52px; scroll-padding-bottom:20px;
+    scrollbar-color:#334155 transparent; scrollbar-width:thin; }
+  #credit { display:none; flex:0 0 14px; height:14px; padding:0 10px; overflow:hidden;
+    border-top:1px solid var(--line); background:#0c131d;
+    color:#8292a7; font-size:10px; line-height:12px; text-align:right; white-space:nowrap; }
+  #credit .leaflet-control-attribution { padding:0 !important; background:none !important;
+    color:#8292a7 !important; font-size:10px !important; line-height:12px !important; backdrop-filter:none; }
+  #credit .leaflet-control-attribution a { color:#8b9db2 !important; }
+  .group { position:sticky; top:0; z-index:3; display:flex; align-items:center; justify-content:space-between;
+    gap:10px; min-height:48px; padding:11px 15px 9px; border-bottom:1px solid var(--line);
+    background:rgba(12,19,29,.97); backdrop-filter:blur(12px); }
+  .group b { color:#dce6f2; font-size:11px; letter-spacing:.055em; text-transform:uppercase; }
+  .group span { color:var(--muted); font-size:10px; text-align:right; }
+  .group.province-group { margin-top:8px; border-top:1px solid var(--line); }
+  .card { position:relative; min-height:76px; padding:14px 15px 14px 17px; border:0; border-bottom:1px solid rgba(148,163,184,.09);
+    border-left:3px solid transparent; background:transparent; color:var(--text); cursor:pointer;
+    transition:background .15s ease; }
+  .card:hover { background:rgba(255,255,255,.035); }
+  .card.active { background:linear-gradient(90deg,rgba(39,116,230,.17),rgba(39,116,230,.055));
+    box-shadow:inset 0 0 0 1px rgba(96,165,250,.14); }
+  .card h2 { display:flex; align-items:flex-start; gap:9px; margin:0 0 6px; font-size:14px; line-height:1.35;
+    letter-spacing:-.005em; }
+  .card h2 .dot { flex:0 0 auto; margin-top:4px; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; }
+  .c-f87171 { background:var(--red); } .c-4ade80 { background:var(--green); }
+  .c-60a5fa { background:var(--blue); } .c-fbbf24 { background:var(--amber); }
+  .c-c084fc { background:var(--purple); }
+  .meta { color:#a8b7c9; font-size:12px; line-height:1.5; }
+  .meta b { color:#e7edf5; font-weight:650; }
+  .meta i { color:#8192a8; }
+  .province-card { background:rgba(96,165,250,.025); }
+  .province-card h2 { color:#e6edf7; }
+  .empty { margin:14px; padding:18px 15px; border:1px dashed #314155; border-radius:14px;
+    color:#b5c2d1; text-align:left; font-size:13px; }
+  .empty strong { display:block; margin-bottom:5px; color:var(--text); font-size:15px; }
+  .empty span { display:block; margin-top:8px; color:var(--muted); font-size:12px; }
+  body.quiet .empty { margin:4px 10px; padding:6px 9px; border-radius:10px; }
+  body.quiet .empty strong { margin:0; font-size:12px; line-height:1.3; }
+  body.quiet .empty span,body.quiet .city-group { display:none; }
+  body.quiet .province-group { min-height:34px; margin-top:0; padding:5px 12px; }
+  body.quiet .province-group span { font-size:10px; }
+
+  #playbar { position:absolute; left:356px; right:16px; bottom:16px; z-index:900; display:grid;
+    grid-template-columns:40px 40px 40px minmax(70px,1fr) auto;
+    grid-template-areas:"prev play next track live" "label label label label label";
+    align-items:center; gap:3px 5px; padding:7px 10px 8px; border:1px solid rgba(148,163,184,.22);
+    border-radius:17px; background:rgba(12,19,29,.94); backdrop-filter:blur(18px) saturate(1.25);
+    box-shadow:0 12px 34px rgba(0,0,0,.45); }
+  #play-prev { grid-area:prev; } #play-btn { grid-area:play; } #play-next { grid-area:next; }
+  #play-btn,.play-nav { display:flex; align-items:center; justify-content:center; width:40px; height:40px;
+    min-height:40px; padding:0; border:0; border-radius:11px; background:transparent; color:#e8eef6; }
+  #play-btn { background:#223146; }
+  #play-btn:hover,.play-nav:hover { background:#2b3d53; }
+  .play-nav:disabled { opacity:.28; background:transparent; }
   .play-track-wrap { grid-area:track; position:relative; min-width:0; height:40px; }
-  #play-ticks { position:absolute; left:11px; right:11px; top:50%; height:0; pointer-events:none; }
-  .play-tick { position:absolute; top:-5px; width:2px; height:10px; margin-left:-1px; border-radius:1px;
-    background:#8b98a9; opacity:.75; }
-  .play-tick.t-out { background:#f87171; height:12px; top:-6px; }
-  .play-tick.t-restored { background:#4ade80; height:12px; top:-6px; }
-  .play-tick.t-change { background:#fbbf24; }
-  .play-tick.t-prov-restored { background:#2dd4bf; }
-  #play-range { width:100%; min-width:0; height:40px; margin:0; padding:0;
-    -webkit-appearance:none; appearance:none; background:transparent; cursor:pointer; }
-  #play-range::-webkit-slider-runnable-track { height:4px; border-radius:2px;
-    background:linear-gradient(to right,#e6edf3 0 var(--pct,100%),#333d4d var(--pct,100%) 100%); }
-  #play-range::-webkit-slider-thumb { -webkit-appearance:none; width:22px; height:22px; margin-top:-9px;
-    border-radius:50%; background:#fff; border:none; box-shadow:0 1px 5px rgba(0,0,0,.6); }
-  #play-range::-moz-range-track { height:4px; border-radius:2px; background:#333d4d; }
-  #play-range::-moz-range-progress { height:4px; border-radius:2px; background:#e6edf3; }
-  #play-range::-moz-range-thumb { width:22px; height:22px; border:none; border-radius:50%; background:#fff;
-    box-shadow:0 1px 5px rgba(0,0,0,.6); }
-  #play-label { grid-area:label; min-height:16px; font-size:.72rem; line-height:16px; color:#aeb6c2;
-    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:center;
-    font-variant-numeric:tabular-nums; }
-  @media (min-width:761px){ #playbar { left:372px; bottom:18px; } .seg { left:372px; } }
-  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:.5rem; }
-  .c-f87171 { background:#f87171; } .c-4ade80 { background:#4ade80; } .c-60a5fa { background:#60a5fa; } .c-fbbf24 { background:#fbbf24; } .c-c084fc { background:#c084fc; }
-  .c-fbbf24 { background:#fbbf24; } .c-c084fc { background:#c084fc; }
-  .sw-out { background:#f87171; } .sw-back { background:#4ade80; }
-  .sw-plan { background:#fbbf24; } .sw-prov { background:rgba(252,165,165,.25); border:1px dashed #fca5a5; }
-  .sw-provplan { background:#60a5fa; } .sw-unv { background:#c084fc; }
-  #logo-title { cursor:pointer; white-space:nowrap; font-size:clamp(.88rem,4.1vw,1.35rem); }
-  .gh-link { display:flex; width:40px; height:40px; align-items:center; justify-content:center; } #auto svg { display:block; margin:auto; }
-  .leaflet-top.leaflet-right { z-index:500; }
-  #addr-result { order:2; flex:1 1 180px; min-width:0; font-size:.95rem; color:var(--text);
-    display:flex; align-items:center; gap:.5rem; line-height:1.3; }
-  #addr-result[hidden] { display:none; }
-  #addr-result b { color:var(--text); }
-  #addr-result .vdot { flex:0 0 auto; width:10px; height:10px; border-radius:50%; background:var(--dim); }
-  #addr-result.v-out .vdot { background:#f87171; box-shadow:0 0 8px rgba(248,113,113,.8); }
-  #addr-result.v-ok .vdot { background:#4ade80; box-shadow:0 0 8px rgba(74,222,128,.7); }
-  #addr-result.v-warn .vdot { background:#fbbf24; }
-  #addr-result.v-info .vdot { background:#60a5fa; }
-  .menu-wrap { order:3; flex:0 0 auto; }
-  #report-btn { padding:.45rem 1rem; min-height:40px; }
-  main { display:grid; grid-template-columns:360px 1fr; flex:1; min-height:0; }
-  @media (min-width:761px){
-    #sheet { display:flex; flex-direction:column; min-height:0; overflow:hidden; }
-    #sheet #list { flex:1; min-height:0; }
-    #handle { display:none; }
+  #play-range { width:100%; min-width:0; height:40px; margin:0; padding:0; appearance:none;
+    background:transparent; cursor:pointer; }
+  #play-range::-webkit-slider-runnable-track { height:4px; border-radius:4px;
+    background:linear-gradient(to right,#7dd3fc 0 var(--pct,100%),#36465a var(--pct,100%) 100%); }
+  #play-range::-webkit-slider-thumb { appearance:none; width:22px; height:22px; margin-top:-9px;
+    border:3px solid #d9f3ff; border-radius:50%; background:#2774e6; box-shadow:0 2px 8px rgba(0,0,0,.6); }
+  #play-range::-moz-range-track { height:4px; border-radius:4px; background:#36465a; }
+  #play-range::-moz-range-progress { height:4px; border-radius:4px; background:#7dd3fc; }
+  #play-range::-moz-range-thumb { width:18px; height:18px; border:3px solid #d9f3ff; border-radius:50%;
+    background:#2774e6; }
+  #play-ticks { position:absolute; left:11px; right:11px; bottom:2px; height:12px; display:flex;
+    align-items:flex-end; gap:1px; pointer-events:none; }
+  .tickb { flex:1 1 0; min-width:1px; height:2px; border-radius:1px 1px 0 0; background:#8292a7; }
+  #play-label { grid-area:label; min-width:0; padding:0 3px; color:#a9b8ca; font-size:11px; line-height:16px;
+    text-align:center; font-variant-numeric:tabular-nums; }
+  #play-live { grid-area:live; min-width:70px; min-height:40px; padding:0 12px; border:1px solid rgba(52,211,153,.38);
+    border-radius:12px; background:rgba(52,211,153,.1); color:#6ee7b7; font-size:12px; font-weight:800;
+    white-space:nowrap; }
+  #play-live.scrubbed { border-color:rgba(251,113,133,.45); background:rgba(251,113,133,.12); color:#fda4af; }
+
+  .leaflet-bar { overflow:hidden; border:1px solid rgba(148,163,184,.2) !important; border-radius:13px !important;
+    box-shadow:0 8px 24px rgba(0,0,0,.42) !important; }
+  .leaflet-bar a { width:44px !important; height:44px !important; border:0 !important; background:rgba(12,19,29,.94) !important;
+    color:#e6edf5 !important; line-height:44px !important; font-size:20px !important; }
+  .leaflet-bar a:first-child { border-bottom:1px solid rgba(148,163,184,.16) !important; }
+  .leaflet-control-attribution { padding:3px 6px !important; background:rgba(8,13,20,.84) !important;
+    color:#8292a7 !important; font-size:9px !important; backdrop-filter:blur(8px); }
+  .leaflet-control-attribution a { color:#9aabc0 !important; }
+  .leaflet-bottom,.leaflet-top.leaflet-right { z-index:500 !important; }
+  .legend,#legend-panel { border:1px solid rgba(148,163,184,.22); background:rgba(12,19,29,.96);
+    color:#e7edf5; box-shadow:0 14px 40px rgba(0,0,0,.48); backdrop-filter:blur(18px); }
+  .legend { padding:12px 14px; border-radius:15px; font-size:12px; line-height:1.55; }
+  .leaflet-bottom .leaflet-control.legend { margin-bottom:102px; }
+  body.scheduled .leaflet-bottom .leaflet-control.legend { margin-bottom:20px; }
+  .lg-i { display:flex; align-items:center; gap:.45rem; min-height:22px; }
+  .legend i,#legend-panel i { display:inline-block; flex:0 0 12px; width:12px; height:12px; margin:0;
+    border-radius:3px; }
+  .sw-out { background:var(--red); } .sw-back { background:var(--green); } .sw-plan { background:var(--amber); }
+  .sw-prov { border:1px dashed #fda4af; background:rgba(251,113,133,.14); }
+  .sw-provplan { background:var(--blue); }
+  .sw-unv { position:relative; border:1px dashed var(--purple); border-radius:50% !important; background:rgba(192,132,252,.12); }
+  .sw-unv::after { content:""; position:absolute; inset:3px; border-radius:50%; background:var(--purple); }
+  .legend-note { max-width:240px; margin-top:8px; color:#9aabc0; font-size:11px; line-height:1.45; }
+  #legend-btn { display:none; position:absolute; top:12px; left:12px; z-index:950; align-items:center; gap:7px;
+    min-height:44px; padding:0 13px; border:1px solid rgba(148,163,184,.24); border-radius:13px;
+    background:rgba(12,19,29,.94); color:#e7edf5; box-shadow:0 6px 20px rgba(0,0,0,.3); font-size:12px;
+    font-weight:750; backdrop-filter:blur(16px); }
+  #legend-panel { display:none; position:absolute; top:66px; left:12px; z-index:940; width:min(180px,calc(50vw - 24px));
+    padding:10px 11px; overflow-y:auto; border-radius:16px; font-size:11px; line-height:1.45; }
+  #legend-panel.open { display:block; }
+  #legend-panel .legend-note { margin-top:9px; font-size:10px; }
+  #legend-panel .lg-i { align-items:flex-start; padding:2px 0; }
+  #legend-panel .lg-i i { margin-top:2px; }
+  #glance { position:absolute; top:12px; left:356px; right:70px; z-index:930; display:block;
+    max-width:420px; min-height:44px; margin:0 auto; padding:8px 14px; border:1px solid rgba(52,211,153,.42);
+    border-radius:14px; background:rgba(10,24,25,.96); color:#d9f8e9; box-shadow:0 10px 28px rgba(0,0,0,.42);
+    backdrop-filter:blur(16px); text-align:center; }
+  #glance b { display:block; color:#6ee7b7; font-size:13px; line-height:1.25; }
+  #glance span { display:block; margin-top:2px; color:#b8cac5; font-size:11px; line-height:1.3; }
+  body.legend-open #glance { visibility:hidden; }
+  .leaflet-popup-content-wrapper { border:1px solid rgba(148,163,184,.25); border-radius:16px;
+    background:rgba(14,22,33,.98); color:var(--text); box-shadow:0 18px 50px rgba(0,0,0,.62); }
+  .leaflet-popup-content { max-height:230px; margin:14px 16px; overflow-y:auto; font:13px/1.5 system-ui,sans-serif; }
+  .leaflet-popup-content b { color:#fff; }
+  .leaflet-popup-tip { background:rgba(14,22,33,.98); }
+  .leaflet-popup-close-button { width:40px !important; height:40px !important; color:#b8c5d5 !important;
+    font-size:22px !important; line-height:40px !important; }
+  .popup-source { display:block; margin-bottom:4px; color:#8ec5ff; font-size:9px; font-weight:800;
+    letter-spacing:.08em; text-transform:uppercase; }
+  .me-dot-wrap { border:0; background:none; pointer-events:none; }
+  .me-dot { display:block; width:20px; height:20px; border:3px solid #fff; border-radius:50%;
+    background:#2774e6; box-shadow:0 0 0 5px rgba(39,116,230,.22),0 2px 8px rgba(0,0,0,.65); }
+  .city-cluster-wrap { border:0; background:none; }
+  .city-cluster { display:flex; align-items:center; gap:7px; min-width:44px; height:44px; padding:4px 10px 4px 5px;
+    border:1px solid rgba(251,113,133,.75); border-radius:999px; background:rgba(36,18,27,.95);
+    color:#fff; box-shadow:0 0 0 5px rgba(251,113,133,.12),0 8px 22px rgba(0,0,0,.55); }
+  .city-cluster b { display:flex; align-items:center; justify-content:center; min-width:32px; height:32px;
+    border-radius:50%; background:var(--red); color:#250b12; font-size:14px; font-variant-numeric:tabular-nums; }
+  .city-cluster span { font-size:10px; font-weight:800; letter-spacing:.04em; text-transform:uppercase; }
+
+  #reset-toast,#toast { position:fixed; left:50%; z-index:1200; max-width:calc(100vw - 24px);
+    transform:translateX(-50%); border:1px solid rgba(125,211,252,.35); background:rgba(15,29,44,.96);
+    color:#e8f6ff; box-shadow:0 12px 34px rgba(0,0,0,.55); backdrop-filter:blur(16px); }
+  #reset-toast { bottom:100px; min-height:44px; padding:0 16px; border-radius:999px; font-weight:750;
+    white-space:nowrap; }
+  #toast { bottom:108px; padding:10px 15px; border-radius:13px; opacity:0; pointer-events:none;
+    text-align:center; font-size:13px; font-weight:650; transition:opacity .2s ease,transform .2s ease;
+    transform:translateX(-50%) translateY(10px); }
+  #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+  #pull-ind { position:fixed; top:8px; left:50%; z-index:1500; padding:8px 14px; transform:translateX(-50%) translateY(-180%);
+    border:1px solid var(--line); border-radius:999px; background:#152234; pointer-events:none;
+    white-space:nowrap; font-weight:650; transition:transform .18s ease; }
+  #pull-ind.show { transform:translateX(-50%) translateY(0); }
+
+  dialog { width:min(500px,calc(100vw - 28px)); max-height:calc(100dvh - 28px); padding:20px;
+    overflow-y:auto; border:1px solid #34465d; border-radius:20px; background:#101a27; color:var(--text);
+    box-shadow:0 28px 90px rgba(0,0,0,.75); }
+  dialog::backdrop { background:rgba(2,6,12,.76); backdrop-filter:blur(5px); }
+  dialog h2 { margin:0 0 7px; font-size:20px; letter-spacing:-.02em; }
+  .dialog-intro { margin:0 0 14px; color:var(--muted); font-size:13px; }
+  #feedback-text { width:100%; min-height:130px; padding:12px; resize:vertical; border:1px solid #34465d;
+    border-radius:12px; background:#0b121c; color:var(--text); font-size:16px; }
+  #feedback-error { margin:8px 0 0; color:#fda4af; }
+  .dialog-actions { display:flex; justify-content:flex-end; gap:9px; margin-top:16px; }
+  .dialog-actions button { min-height:44px; padding:0 16px; border:1px solid #34465d; border-radius:11px;
+    background:#182536; color:var(--text); font-weight:700; }
+  .dialog-actions .primary { border-color:#2774e6; background:#2774e6; }
+
+  @media (min-width:1200px) {
+    main { grid-template-columns:360px minmax(0,1fr); }
+    #playbar,#glance { left:376px; }
   }
-  @media (max-width:380px){
-    .stats { gap:.55rem; } .stat { font-size:.68rem; } .stat b { font-size:.92rem; }
-    #updated { display:none; }
-    header h1 { font-size:.92rem; }
+  @media (max-width:1050px) and (min-height:600px) {
+    header { gap:10px 14px; padding:8px 12px; }
+    #logo-title { font-size:17px; }
+    .logo { width:30px; height:30px; margin-right:8px; }
+    .gh-link { display:none; }
+    .city-pulse { gap:10px; }
+    .feed-label { display:flex; flex:0 0 118px; flex-direction:column; justify-content:center;
+      min-width:0; padding:3px 6px; border:1px solid var(--line); border-radius:10px;
+      background:rgba(255,255,255,.025); font-size:10px; line-height:1.25; }
+    .feed-label > span:first-child { gap:5px; white-space:nowrap; }
+    .feed-name-full { display:none; } .feed-name-short { display:inline; }
+    .feed-detail { margin-top:3px; font-size:10px; white-space:nowrap; }
+    #updated { display:block; margin-top:2px; font-size:10px; }
+    .stats { min-width:240px; }
+    .toolbar { padding:8px 12px; }
+    .toolbar-controls { gap:7px; }
+    .seg button { padding:0 12px; }
+    #region-focus { padding:0 10px; }
+    #playbar { right:12px; }
   }
-  @media (max-height:500px) and (min-width:761px){
-    header { padding:.3rem .8rem; } .stats { font-size:.8rem; }
-  }
-  #list { overflow-y:auto; border-right:1px solid var(--line); padding-bottom:15dvh; }
-  #map { height:100%; background:var(--bg); }
-  .group { padding:.55rem 1rem .3rem; font-size:.74rem; font-weight:700; letter-spacing:.07em;
-           text-transform:uppercase; color:var(--dim); position:sticky; top:0; background:var(--bg); }
-  .card { padding:.65rem 1rem; border-bottom:1px solid #171e29; cursor:pointer; border-left:4px solid transparent; }
-  .card:hover, .card.active { background:#161d29; }
-  .card h2 { font-size:.95rem; margin:0 0 .2rem; display:flex; gap:.55rem; align-items:center; flex-wrap:wrap; }
-  .card h2 .dot { margin-right:0; flex:0 0 auto; }
-  .pill { font-size:.66rem; font-weight:800; text-transform:uppercase; letter-spacing:.05em;
-          padding:.12rem .5rem; border-radius:999px; color:#0b0e13; }
-  .feeder { font-family:ui-monospace,monospace; font-size:.8rem; color:#c4cfdd; }
-  .meta { color:#a7b3c4; font-size:.86rem; }
-  .meta b { color:var(--text); }
-  .empty { padding:2.5rem 1rem; color:var(--dim); text-align:center; }
-  footer { position:fixed; left:8px; bottom:6px; z-index:400; pointer-events:none; opacity:.45; color:#aab6c6; font-size:.65rem; max-width:70vw; } footer a { pointer-events:auto; color:#aab6c6; }
-  footer a { color:#93a1b3; }
-  .legend { background:rgba(18,22,30,.92); border:1px solid var(--line); border-radius:10px;
-            padding:.55rem .8rem; font-size:.8rem; line-height:1.7; color:var(--text);
-            }
-  .leaflet-bottom .leaflet-control.legend { margin-bottom:104px; /* clear playbar */ }
-  body.scheduled .leaflet-bottom .leaflet-control.legend { margin-bottom:24px; }
-  .legend i { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:.45rem; vertical-align:-1px; }
-  #legend-btn { display:none; position:absolute; top:64px; left:12px; z-index:950; align-items:center; gap:.35rem;
-    background:rgba(22,28,38,.85); backdrop-filter:blur(14px); color:var(--text);
-    border:1px solid rgba(255,255,255,.14); border-radius:999px; padding:.4rem .8rem;
-    font-size:.82rem; font-weight:600; min-height:40px; cursor:pointer; }
-  #legend-panel { display:none; position:absolute; top:112px; left:12px; z-index:850; /* under playbar: controls stay usable */ max-width:min(240px,calc(100vw - 24px)); max-height:calc(100dvh - 480px); min-height:120px; overflow-y:auto;
-    background:rgba(18,22,30,.94); backdrop-filter:blur(14px); border:1px solid var(--line);
-    border-radius:12px; padding:.6rem .85rem; font-size:.83rem; line-height:1.75; color:var(--text);
-    box-shadow:0 8px 28px rgba(0,0,0,.5); }
-  #legend-panel i { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:.45rem; vertical-align:-1px; }
-  .leaflet-popup-content { font:14px/1.45 system-ui,sans-serif; margin:.7rem .9rem; }
-  .leaflet-popup-content-wrapper { background:rgba(18,24,34,.96); color:var(--text);
-    border:1px solid rgba(255,255,255,.14); border-radius:14px; box-shadow:0 12px 36px rgba(0,0,0,.6); }
-  .leaflet-popup-tip { background:rgba(18,24,34,.96); }
-  .leaflet-popup-close-button { color:#a7b3c4 !important; width:40px !important; height:40px !important; font-size:20px !important; line-height:40px !important; }
-  .me-dot-wrap { background:none; border:none; pointer-events:none; }
-  .me-dot { display:block; width:20px; height:20px; border-radius:50%; box-sizing:border-box;
-    background:#2f7bff; border:3px solid #fff;
-    box-shadow:0 1px 4px rgba(0,0,0,.55), 0 0 0 1px rgba(0,0,0,.25); }
-  @media (max-width:760px) {
-    header { padding:.5rem .8rem; gap:.2rem .9rem; }
-    header h1 { font-size:1rem; width:100%; }
-    .stat b { font-size:1.1rem; }
-    #updated { font-size:.75rem; }
-    .toolbar { position:relative; padding:.5rem .8rem; }
-    .toolbar form { flex:1 1 100%; min-width:0; } .toolbar form button { flex:0 0 auto; }
-    .toolbar button { padding:.4rem .85rem; font-size:.92rem; }
-    
-    .menu { min-width:0; }
-    .menu button { padding:.55rem .9rem; font-size:1rem; min-height:44px; display:flex; align-items:center; }
-    .menu button + button { border-top:1px solid rgba(255,255,255,.08); border-radius:0 0 11px 11px; }
-    main { display:block; position:relative; flex:1; min-height:0; }
-    #map { position:absolute; inset:0; height:100%; }
-    #list { position:absolute; left:0; right:0; bottom:0; max-height:30dvh; overflow-y:auto;
-            background:var(--bg); border-top:2px solid var(--line); border-radius:16px 16px 0 0;
-            box-shadow:0 -8px 30px rgba(0,0,0,.55);  z-index:600; }
-    #list.expanded { max-height:calc(100dvh - 190px); }
-    #list.collapsed { max-height:52px; overflow:hidden; }
-    #sheet { position:absolute; left:0; right:0; bottom:0; z-index:1000; display:flex; flex-direction:column;
-      background:rgba(22,28,38,.92); backdrop-filter:blur(16px); border-top:1px solid rgba(255,255,255,.12);
-      border-radius:18px 18px 0 0; box-shadow:0 -8px 32px rgba(0,0,0,.5); }
-    #handle { height:40px; flex:0 0 40px; cursor:grab; touch-action:none; position:relative; }
-    #handle::after { content:""; position:absolute; left:50%; top:17px; transform:translateX(-50%);
-      width:44px; height:5px; border-radius:3px; background:#5b6b82; }
-    #list { position:static !important; max-height:30dvh; overflow-y:auto; background:transparent !important;
-      border:none !important; border-radius:0 !important; box-shadow:none !important; }
-    #sheet.expanded #list { max-height:calc(100dvh - 300px); }
-    #sheet.collapsed #list { max-height:0; padding:0; overflow:hidden; }
-    #list::before { display:none !important; }
-    #list::before { content:""; display:block; width:44px; height:5px; border-radius:999px;
-            background:#3a4658; margin:.5rem auto .2rem; position:sticky; top:.5rem; z-index:2; }
+  @media (min-width:768px) and (max-width:1050px) and (min-height:600px) {
+    .brand-full { display:none; } .brand-short { display:inline; }
     .legend { display:none; }
-    #playbar { left:8px; right:8px; }
+    #legend-btn { display:flex; left:352px; }
+    #legend-panel { left:352px; width:230px; }
+    #glance { left:470px; right:70px; max-width:none; }
+  }
+  @media (max-width:767px), (max-height:599px) {
+    header { grid-template-columns:minmax(0,1fr) auto; gap:5px 10px; padding:6px 10px 8px; }
+    #logo-title { grid-column:1; grid-row:1; font-size:17px; }
+    .logo { width:29px; height:29px; margin-right:8px; }
+    .head-right { grid-column:2; grid-row:1; }
+    .gh-link { display:none; }
+    .city-pulse { grid-column:1/-1; grid-row:2; display:grid;
+      grid-template-columns:minmax(118px,.9fr) minmax(0,2.1fr); gap:8px; align-items:stretch; }
+    .feed-label { display:flex; flex-direction:column; justify-content:center; padding:4px 7px;
+      border:1px solid var(--line); border-radius:10px; background:rgba(255,255,255,.025);
+      font-size:10px; line-height:1.25; }
+    .feed-label > span:first-child { gap:5px; white-space:nowrap; }
+    .feed-name-full { display:none; } .feed-name-short { display:inline; }
+    .feed-detail { margin-top:3px; font-size:10px; white-space:nowrap; }
+    #updated { display:block; margin-top:2px; font-size:10px; }
+    .stats { grid-template-columns:repeat(3,minmax(0,1fr)); min-width:0; width:100%; gap:6px; }
+    .stat { padding:3px 9px 4px; border:1px solid var(--line); border-radius:10px;
+      background:rgba(255,255,255,.025); }
+    .stat b { font-size:20px; }
+    .stat span { margin-top:2px; font-size:9px; }
+    .toolbar { grid-template-columns:minmax(0,1fr); gap:6px; padding:6px 10px; }
+    #addr-form { max-width:none; }
+    #addr { height:44px; }
+    .seg { padding:1px; }
+    .verdict-place { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .toolbar-controls { justify-content:space-between; flex-wrap:wrap; gap:8px; }
+    .seg { flex:1; }
+    .seg button { flex:1; min-height:40px; }
+    #region-focus { flex:0 0 auto; }
+    .verdict-row { gap:8px; }
+    #addr-result { padding:8px 12px; font-size:12px; }
+    .verdict-kicker { margin-bottom:2px; font-size:9px; }
+    .verdict-title { font-size:17px; }
+    .verdict-place { margin-top:0; font-size:11px; line-height:1.25; }
+    .verdict-facts { flex-wrap:wrap; gap:5px 12px; margin-top:5px; }
+    .verdict-fact { padding:0; border:0; border-radius:0; background:none; font-size:11px; white-space:nowrap; }
+    .verdict-note { display:-webkit-box; margin-top:4px; overflow:hidden; -webkit-box-orient:vertical;
+      -webkit-line-clamp:2; font-size:11px; line-height:1.35; }
+    .verdict-reports { margin-top:4px; font-size:10px; line-height:1.35; }
+    .verdict-actions { gap:6px; margin-top:5px; }
+    .verdict-actions a { min-height:40px; padding:6px 10px; font-size:11px; }
+    #report-btn { padding:0 11px; font-size:12px; }
+    #region-focus { padding:0 10px; font-size:11px; }
+    .seg button { padding:0 11px; font-size:12px; }
+    main { display:block; }
+    #map { position:absolute; inset:0; height:100%; }
+    #sheet { position:absolute; left:0; right:0; bottom:0; z-index:1000; display:flex; max-height:none;
+      border:0; border-top:1px solid rgba(148,163,184,.22); border-radius:19px 19px 0 0;
+      background:rgba(12,19,29,.97); box-shadow:0 -14px 38px rgba(0,0,0,.46); backdrop-filter:blur(18px); }
+    .sheet-head { display:none; }
+    #handle { position:relative; display:flex; flex:0 0 48px; align-items:center; justify-content:space-between;
+      gap:8px; height:48px; padding:10px 16px 5px; touch-action:none; cursor:grab; color:#dce6f2; }
+    #handle::before { content:""; position:absolute; top:7px; left:50%; width:42px; height:4px;
+      transform:translateX(-50%); border-radius:4px; background:#52647b; }
+    .handle-title { padding-top:7px; font-size:12px; font-weight:750; }
+    .handle-hint { padding-top:7px; color:var(--muted); font-size:10px; }
+    #list { position:static; flex:0 1 auto; width:100%; max-height:clamp(84px,14dvh,132px); min-height:0;
+      padding:0 0 24px; border:0; background:transparent; }
+    #sheet.collapsed #list { padding:0; }
+    #sheet.collapsed #credit { position:absolute; top:17px; right:10px; z-index:2; max-width:62%; height:14px; pointer-events:none; }
+    #sheet.collapsed #credit,#sheet.collapsed #credit * { pointer-events:none !important; user-select:none; }
+    #sheet.collapsed #handle .handle-hint { display:none; }
+    #credit { display:block; }
+    .legend { display:none; }
     #legend-btn { display:flex; }
-    #legend-panel.open { display:block; }
-    .card { padding:.6rem .8rem; }
-    footer { font-size:.72rem; }
+    #legend-panel { width:min(270px,calc(100vw - 84px)); padding:9px 12px; font-size:11px; line-height:1.35; }
+    #legend-panel .lg-i { min-height:20px; padding:1px 0; }
+    #legend-panel .legend-note { margin-top:6px; font-size:10px; line-height:1.35; }
+    #glance { top:64px; left:10px; right:64px; max-width:none; padding:7px 10px; }
+    #playbar { left:10px; right:10px; bottom:150px; }
+    #reset-toast,#toast { bottom:240px; }
+    .card { min-height:72px; padding:12px 14px 12px 15px; }
+    .group { min-height:45px; padding:10px 14px 8px; }
+    .leaflet-popup-content { max-height:130px; font-size:12px; }
+  }
+  @media (min-width:600px) and (max-height:599px) {
+    :root { --compact-layout:landscape; }
+    header { grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:8px 14px; padding:4px 10px; }
+    #logo-title { grid-column:1; font-size:16px; }
+    .city-pulse { grid-column:2; grid-row:1; grid-template-columns:minmax(124px,auto) minmax(0,1fr); gap:7px; }
+    .feed-label { padding:3px 6px; }
+    .stats { grid-template-columns:repeat(3,minmax(55px,1fr)); max-width:360px; margin:auto; }
+    .stat { display:block; padding:3px 5px; border:0; border-left:1px solid var(--line);
+      border-radius:0; background:transparent; text-align:center; }
+    .stat b { font-size:18px; }
+    .stat span { margin:2px 0 0; font-size:9px; letter-spacing:.02em; }
+    .head-right { grid-column:3; }
+    #feedback-btn,#auto { width:40px; height:40px; min-width:40px; min-height:40px; }
+    .toolbar { grid-template-columns:minmax(250px,1fr) auto; gap:6px 10px; padding:6px 10px; }
+    #addr { height:44px; }
+    .toolbar-controls { gap:7px; }
+    .seg button { min-height:40px; padding:0 12px; }
+    #region-focus { min-height:40px; }
+    .verdict-row { grid-column:1/-1; }
+    #addr-result { padding:8px 11px; }
+    .verdict-facts { margin-top:6px; }
+    .verdict-note { margin-top:5px; }
+    main { display:grid; grid-template-columns:minmax(0,1fr) 280px; }
+    #map { position:relative; grid-column:1; grid-row:1; height:auto; }
+    #sheet { position:relative; left:auto; right:auto; bottom:auto; grid-column:2; grid-row:1; height:100%;
+      border:0; border-left:1px solid var(--line); border-radius:0; box-shadow:none; }
+    #handle { display:none; }
+    #list { flex:1; max-height:none !important; height:auto; padding-bottom:10px; }
+    #legend-btn { top:10px; left:10px; }
+    #legend-panel { top:62px; left:10px; width:230px; }
+    #glance { top:12px; left:122px; right:354px; padding:6px 9px; }
+    #glance b { font-size:12px; } #glance span { font-size:10px; }
+    #playbar { left:10px; right:290px; bottom:10px; padding:5px 8px 6px; }
+    #play-label { font-size:10px; }
+    .card { min-height:0; padding:10px 12px; }
+    .group { min-height:40px; padding:8px 11px; }
+    .group span { display:none; }
+    .leaflet-popup-content { max-height:130px; font-size:12px; }
+    #addr-result { align-items:center; padding:7px 10px; }
+    #addr-result .vdot { margin-top:0; }
+    .verdict-copy { display:flex; align-items:center; flex-wrap:wrap; gap:5px 10px; }
+    .verdict-kicker,.verdict-note,.verdict-reports { display:none; }
+    .verdict-place { flex:0 1 auto; max-width:100%; }
+    .verdict-title { font-size:14px; }
+    .verdict-facts { flex-wrap:nowrap; gap:5px; margin:0; }
+    .verdict-fact { padding:3px 6px; font-size:10px; white-space:nowrap; }
+    .verdict-fact:nth-child(n+3) { display:none; }
+    .verdict-actions { flex-wrap:nowrap; gap:5px; margin:0; }
+    .verdict-actions a { min-height:40px; padding:5px 8px; font-size:10px; white-space:nowrap; }
+  }
+  @media (max-width:700px) and (min-width:600px) and (max-height:599px) {
+    .brand-full { display:none; } .brand-short { display:inline; }
+    .city-pulse { grid-template-columns:minmax(118px,auto) minmax(0,1fr); }
+    #glance { left:108px; right:340px; }
+    #legend-panel { width:210px; }
+  }
+  @media (max-width:380px) {
+    header { padding-left:8px; padding-right:8px; }
+    .brand-full { display:none; } .brand-short { display:inline; }
+    #logo-title { font-size:16px; }
+    .city-pulse { grid-template-columns:minmax(118px,.9fr) minmax(0,2.1fr); gap:6px; }
+    .feed-label { padding-left:5px; padding-right:5px; }
+    .feed-detail,#updated { font-size:10px; }
+    .stat { padding-left:3px; padding-right:3px; }
+    .stat b { font-size:18px; }
+    .stat span { font-size:8px; letter-spacing:0; }
+    .toolbar { padding:7px 8px; }
+    .toolbar-controls { flex-wrap:nowrap; gap:5px; }
+    .seg button { padding:0 8px; font-size:11px; }
+    #region-focus { gap:4px; padding:0 7px; font-size:11px; }
+    #region-focus-label { font-size:0; }
+    #region-focus-label::after { content:"Province"; font-size:10px; }
+    body.province-view #region-focus-label::after { content:"City"; }
+    #report-btn { padding:0 9px; font-size:11px; }
+    #glance { right:58px; }
+    #addr { padding-right:116px; }
+    #addr-check { min-width:66px; padding:0 12px; }
+    #addr-clear { right:74px; }
+    #playbar { left:7px; right:7px; grid-template-columns:40px 40px 40px minmax(50px,1fr) auto; gap:3px;
+      padding-left:6px; padding-right:6px; }
+    #play-live { min-width:62px; padding:0 8px; font-size:11px; }
+    .verdict-row { flex-wrap:wrap; }
+    .menu-wrap { margin-left:0; }
+    #report-btn { min-height:40px; }
+    .handle-hint { display:none; }
+  }
+  @media (max-width:599px) and (max-height:650px) {
+    #handle { flex-basis:40px; height:40px; padding-top:6px; padding-bottom:3px; }
+    #handle::before { top:5px; }
+    .handle-title,.handle-hint { padding-top:5px; }
+    #list { max-height:62px; }
+    .group { min-height:30px; padding:5px 10px 4px; }
+    .group b { font-size:10px; }
+    .group span { display:none; }
+    #credit { flex-basis:12px; height:12px; }
+    #playbar { padding-top:4px; padding-bottom:5px; gap:2px 3px; }
+  }
+  @media (max-width:767px) and (orientation:portrait) {
+    #legend-panel { top:auto; right:10px; bottom:10px; left:10px; width:auto; padding:10px 14px; }
+    body.legend-open #playbar,body.legend-open #sheet { visibility:hidden; pointer-events:none; }
+  }
+  @media (prefers-reduced-motion:reduce) {
+    *,*::before,*::after { scroll-behavior:auto !important; animation-duration:.001ms !important;
+      animation-iteration-count:1 !important; transition-duration:.001ms !important; }
   }
 </style>
 </head>
 <body>
 <header>
-  <h1 id="logo-title" title="Refresh" role="button" tabindex="0" aria-label="Saskatchewan Outages — refresh"><svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="10" fill="#14532d"/><path d="M6 34 Q24 20 42 34" stroke="#fbbf24" stroke-width="3" fill="none"/><path d="M10 34v-8M18 34V22M26 34V20M34 34v-9M40 34v-6" stroke="#e6edf3" stroke-width="2"/><path d="M24 6 l3 7 h-6 z" fill="#fde68a"/><path d="M24 13v7" stroke="#fde68a" stroke-width="2"/></svg> Saskatchewan Outages</h1>
-  <div class="stats">
-    <div class="stat"><b id="s-outages">–</b> <span id="s-outages-l">outages</span></div>
-    <div class="stat hot"><b id="s-still">–</b> <span id="s-still-l">without power</span></div>
-    <div class="stat"><b id="s-affected">–</b> <span id="s-affected-l">affected</span></div>
-  </div>
-  <div class="head-right"><span id="updated"></span><a href="https://github.com/pauljones0/saskatoon-outage-map" target="_blank" rel="noopener" title="Source code on GitHub" aria-label="Source code on GitHub" class="gh-link"><svg width="20" height="20" viewBox="0 0 16 16" fill="#e6edf3" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a><button id="feedback-btn" type="button" title="Suggest an improvement" aria-label="Suggest an improvement"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#e6edf3" stroke-width="2" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8z"/></svg></button><button id="auto" type="button" aria-pressed="true" title="Auto-update on — tap to pause" aria-label="Auto-update on, tap to pause"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
+  <h1 id="logo-title" title="Refresh outage data" role="button" tabindex="0" aria-label="Saskatchewan Outages — refresh"><svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="12" fill="#14532d"/><path d="M6 34 Q24 20 42 34" stroke="#fbbf24" stroke-width="3" fill="none"/><path d="M10 34v-8M18 34V22M26 34V20M34 34v-9M40 34v-6" stroke="#e6edf3" stroke-width="2"/><path d="M24 6 l3 7 h-6 z" fill="#fde68a"/><path d="M24 13v7" stroke="#fde68a" stroke-width="2"/></svg><span class="brand-full">Saskatchewan Outages</span><span class="brand-short">Sask Outages</span></h1>
+  <section class="city-pulse" aria-label="Saskatoon Light and Power summary">
+    <div class="feed-label sources" aria-label="Data sources and freshness"><span><i class="live-dot" aria-hidden="true"></i><span class="feed-name-full">Saskatoon Light &amp; Power</span><span class="feed-name-short">SL&amp;P · live</span></span><span class="feed-detail">SaskPower · regional · 2–3h</span><span id="updated" role="status" aria-live="off" title="Time since the city feed was fetched"></span></div>
+    <div class="stats">
+      <div class="stat"><b id="s-outages">–</b><span id="s-outages-l">city outages</span></div>
+      <div class="stat hot"><b id="s-still">–</b><span id="s-still-l">homes out</span></div>
+      <div class="stat"><b id="s-affected">–</b><span id="s-affected-l">affected</span></div>
+    </div>
+  </section>
+  <div class="head-right"><a href="https://github.com/pauljones0/saskatoon-outage-map" target="_blank" rel="noopener" title="Source code on GitHub" aria-label="Source code on GitHub" class="gh-link"><svg width="20" height="20" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a><button id="feedback-btn" type="button" title="Suggest an improvement" aria-label="Suggest an improvement"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8z"/></svg></button><button id="auto" type="button" aria-pressed="true" title="Auto-update on — tap to pause" aria-label="Auto-update on, tap to pause"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
 </header>
 <div class="toolbar">
   <form id="addr-form">
     <div class="addr-wrap">
-      <input id="addr" type="search" aria-label="Enter your address" placeholder="Enter your address…" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="search" role="combobox" aria-expanded="false" aria-controls="addr-suggest" aria-autocomplete="list">
-      <button type="button" id="addr-locate" title="Use my location" aria-label="Use my location">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
-      </button>
-      <button type="button" id="addr-clear" hidden aria-label="Clear address" title="Clear">✕</button>
+      <input id="addr" type="search" aria-label="Enter your address" placeholder="Address or place" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="search" role="combobox" aria-expanded="false" aria-controls="addr-suggest" aria-autocomplete="list">
+      <button type="button" id="addr-locate" title="Use my location" aria-label="Use my location"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
+      <button type="button" id="addr-clear" hidden aria-label="Clear address" title="Clear">×</button>
       <button type="submit" id="addr-check">Check</button>
       <div id="addr-suggest" hidden role="listbox" aria-label="Address suggestions"></div>
     </div>
   </form>
-  <div class="seg" role="group" aria-label="Which outages to show">
-    <button data-mode="current" aria-pressed="true">Current</button>
-    <button data-mode="scheduled" aria-pressed="false">Scheduled</button>
-    
-  </div>
-  <div class="menu-wrap">
-    <button id="report-btn" type="button" class="primary" hidden aria-haspopup="menu" aria-expanded="false">Report</button>
-    <div class="menu" id="report-menu" hidden role="menu">
-      <button data-report="out" type="button" role="menuitem">Power is OFF here</button>
-      <button data-report="back" type="button" role="menuitem">Power is ON here</button>
-      <div class="menu-note" id="report-note">Uses your location, or the address you checked.</div>
+  <div class="toolbar-controls">
+    <div class="seg" role="group" aria-label="Outage type">
+      <button data-mode="current" aria-pressed="true">Current</button>
+      <button data-mode="scheduled" aria-pressed="false">Scheduled</button>
+    </div>
+    <button id="region-focus" type="button" aria-label="Show all Saskatchewan outage areas" title="Switch between Saskatoon and the province"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6l5-2 6 2 5-2v14l-5 2-6-2-5 2zM9 4v14M15 6v14"/></svg><span id="region-focus-label">View province</span></button>
+    <div class="menu-wrap">
+      <button id="report-btn" type="button" hidden aria-haspopup="menu" aria-expanded="false" aria-controls="report-menu">Report</button>
+      <div class="menu" id="report-menu" hidden role="menu" aria-label="Report power at this location">
+        <div class="menu-note" id="report-note">Uses your checked address or location.</div>
+        <button data-report="out" type="button" role="menuitem">My power is OFF</button>
+        <button data-report="back" type="button" role="menuitem">My power is back ON</button>
+      </div>
     </div>
   </div>
-  <div id="addr-result" hidden role="status" aria-live="polite"></div>
-<dialog id="feedback-dialog">
-  <form id="feedback-form">
-    <h2>How could this map be better?</h2>
-    <textarea id="feedback-text" rows="5" maxlength="1000" placeholder="What confused you, what's missing, what broke…"></textarea>
-    <p id="feedback-error" hidden role="alert"></p>
-    <div class="dialog-actions">
-      <button type="button" id="feedback-cancel">Cancel</button>
-      <button type="submit" class="primary">Send feedback</button>
-    </div>
-  </form>
-</dialog>
+  <div class="verdict-row">
+    <div id="addr-result" hidden role="status" aria-live="polite" aria-atomic="true"></div>
+  </div>
 </div>
-<button id="reset-toast" type="button" hidden>⌖ Back to outages</button>
 <main>
   <div id="playbar" hidden>
     <button id="play-prev" class="play-nav" type="button" aria-label="Previous change"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h2.5v14H6zM20 5v14L9.5 12z"/></svg></button>
     <button id="play-btn" type="button" aria-label="Play timeline"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></button>
     <button id="play-next" class="play-nav" type="button" aria-label="Next change"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.5 5H18v14h-2.5zM4 5v14l10.5-7z"/></svg></button>
-    <div class="play-track-wrap"><input id="play-range" type="range" min="0" max="100" value="100" aria-label="Timeline"><div id="play-ticks" aria-hidden="true"></div></div>
+    <div class="play-track-wrap"><input id="play-range" type="range" min="0" max="100" value="100" aria-label="Outage history timeline"><div id="play-ticks" aria-hidden="true"></div></div>
     <span id="play-label"></span>
-    <button id="play-live" type="button" aria-label="Back to live">● Live</button>
+    <button id="play-live" type="button" aria-label="Live">● Live</button>
   </div>
-  <button id="legend-btn" type="button" aria-expanded="false" aria-controls="legend-panel">Legend</button>
+  <button id="legend-btn" type="button" aria-expanded="false" aria-controls="legend-panel"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>Legend</button>
   <div id="legend-panel" role="note" aria-label="Map legend"></div>
-  <div id="sheet"><div id="handle" role="button" aria-label="Resize outage list" tabindex="0"></div><section id="list" aria-label="Outage list"></section></div>
+  <button id="glance" type="button" hidden aria-label="View Saskatchewan outage areas"></button>
+  <button id="reset-toast" type="button" hidden>Back to outage areas</button>
+  <div id="sheet" aria-label="Outage details">
+    <div class="sheet-head"><div><span class="eyebrow">TWO UTILITIES · ONE MAP</span><strong>Outage centres</strong></div><span id="list-count">Loading</span></div>
+    <div id="handle" role="button" aria-label="Resize outage list" aria-controls="list" aria-expanded="true" tabindex="0"><span class="handle-title">Outage list</span><span class="handle-hint">Drag to resize</span></div>
+    <section id="list" aria-label="Outage list"></section>
+    <div id="credit" aria-label="Map attribution"></div>
+  </div>
   <section id="map" aria-label="Outage map"></section>
 </main>
+<dialog id="feedback-dialog" aria-labelledby="feedback-title">
+  <form id="feedback-form">
+    <h2 id="feedback-title">Help improve this map</h2>
+    <p class="dialog-intro">Tell us what was unclear or did not work.</p>
+    <textarea id="feedback-text" rows="5" maxlength="1000" aria-label="Feedback" placeholder="What happened?"></textarea>
+    <p id="feedback-error" hidden role="alert"></p>
+    <div class="dialog-actions"><button type="button" id="feedback-cancel">Cancel</button><button type="submit" class="primary">Send feedback</button></div>
+  </form>
+</dialog>
 
 <script src="/outages/leaflet-1.9.4.js"></script>
 <script>
@@ -1425,6 +1677,13 @@ const CF_LOC = JSON.parse(document.querySelector('meta[name="cf-loc"]').content)
 const _cfInSK = CF_LOC.lat && +CF_LOC.lat > 49 && +CF_LOC.lat < 60 && +CF_LOC.lng > -110 && +CF_LOC.lng < -101;
 const map = L.map("map", { preferCanvas:true, zoomControl:false })
   .setView(_cfInSK ? [+CF_LOC.lat, +CF_LOC.lng] : [52.1332,-106.6700], _cfInSK && CF_LOC.city !== "Saskatoon" ? 10 : 12);
+const MQ_COMPACT = window.matchMedia("(max-width: 767px), (max-height: 599px)");
+const MQ_SHORT_PORTRAIT = window.matchMedia("(max-width: 599px) and (max-height: 650px)");
+function pageLayout(){
+  if (!MQ_COMPACT.matches) return "desktop";
+  return getComputedStyle(document.documentElement).getPropertyValue("--compact-layout").trim() || "mobile";
+}
+function overlaysDrawer(){ return pageLayout() === "mobile"; }
 // Share state in the URL, nothing more: ?mode=scheduled, ?t=<epoch seconds>
 // for a scrubbed timeline moment, ?lat=&lng=&z= after the user moves the
 // camera by hand. Live Current at the fitted view is the clean bare URL.
@@ -1487,29 +1746,33 @@ map.on("moveend", () => {
 });
 L.control.zoom({ position:"topright" }).addTo(map);
 L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
-  { attribution:"Esri, HERE, Garmin, OpenStreetMap contributors", maxZoom:16 }).addTo(map);
+  { attribution:"Esri, HERE, Garmin, © OpenStreetMap", maxZoom:16 }).addTo(map);
 L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
   { maxZoom:16 }).addTo(map);
 
-// Every camera move pads for what actually covers the map right now:
-// the Current/Scheduled seg overlapping the top, and on mobile the
-// bottom drawer at its CURRENT height (peek/collapsed/expanded/dragged)
-// plus the playbar sitting above it. Measuring live rects, never a fixed
-// 30dvh guess — an expanded drawer used to swallow the framed outages.
+if (window.ResizeObserver){
+  let lastW = 0, lastH = 0;
+  new ResizeObserver(entries => {
+    const r = entries[0].contentRect;
+    const w = Math.round(r.width), h = Math.round(r.height);
+    if (w === lastW && h === lastH) return;
+    lastW = w; lastH = h;
+    map.invalidateSize({ pan:false });
+    requestAnimationFrame(positionPlaybar);
+  }).observe(map.getContainer());
+}
+
+// Camera padding follows the live drawer, playbar, attribution and compact
+// map controls so framing and popup autopan share the same visible rectangle.
 function cameraPadding(extra = 16){
   const mr = map.getContainer().getBoundingClientRect();
-  let top = extra, bottom = extra;
-  const seg = document.querySelector(".seg");
-  if (seg){ const r = seg.getBoundingClientRect();
-    if (r.bottom > mr.top && r.top < mr.bottom) top = Math.max(top, r.bottom - mr.top + extra); }
+  const layout = pageLayout();
+  let top = layout === "desktop" ? extra : Math.max(64, extra);
+  let bottom = extra;
   const bar = document.getElementById("playbar");
   const barVisible = bar && !bar.hidden && bar.getBoundingClientRect().height > 0;
-  if (window.innerWidth <= 760){
-    const sheetEl = document.getElementById("sheet");
-    const sr = sheetEl.getBoundingClientRect();
-    // Cover = topmost edge of drawer/playbar stack, measured live: the
-    // playbar sits 12px above the sheet, but during a drag / before first
-    // positionPlaybar() its CSS bottom is a stale 30dvh guess.
+  if (overlaysDrawer()){
+    const sr = document.getElementById("sheet").getBoundingClientRect();
     let coverTop = sr.top;
     if (barVisible) coverTop = Math.min(coverTop, bar.getBoundingClientRect().top);
     bottom = Math.max(bottom, mr.bottom - coverTop + extra);
@@ -1517,13 +1780,10 @@ function cameraPadding(extra = 16){
     const br = bar.getBoundingClientRect();
     if (br.top < mr.bottom) bottom = Math.max(bottom, mr.bottom - br.top + extra);
   }
-  // An expanded drawer + playbar can cover nearly the whole map; keep a
-  // usable visible strip to frame into instead of degenerate padding
-  // Leaflet would zoom out to nothing for.
-  const minVisible = Math.min(120, mr.height * 0.35);
+  const minVisible = Math.min(150, mr.height * .42);
   bottom = Math.min(bottom, Math.max(extra, mr.height - top - minVisible));
   return { paddingTopLeft:[extra, Math.round(top)],
-           paddingBottomRight:[extra, Math.round(bottom)] };
+    paddingBottomRight:[layout === "desktop" ? extra : 56, Math.round(bottom)] };
 }
 let programmaticMoveUntil = 0;
 function markProgrammaticMove(){ programmaticMoveUntil = Date.now() + 1600; }
@@ -1569,26 +1829,92 @@ function centerPoint(lat, lng, zoom, fly = true){
   if (fly && !_reducedMotion && Math.abs(map.getZoom() - zoom) <= 2) map.flyTo(centre, zoom, { duration:.6 });
   else map.setView(centre, zoom);
 }
-// Popup autopan (polygon tap, marker tap) must respect the same covered
-// areas, or Leaflet pans the popup in under the drawer.
-map.on("popupopen", (e) => {
-  markProgrammaticMove(); // autopan is ours, not user navigation
-  const p = cameraPadding(12);
+// Popups use measured free space and explicit map nudges so they remain
+// readable above the drawer, playbar, chips, and zoom controls.
+const POPUP_OPTS = { autoPan:false, maxWidth:262, minWidth:190 };
+function bottomStackTop(){
   const mr = map.getContainer().getBoundingClientRect();
-  const popupH = e.popup.getElement() ? e.popup.getElement().offsetHeight : 0;
-  const maxBottom = mr.height - p.paddingTopLeft[1] - popupH - 12;
-  if (p.paddingBottomRight[1] > maxBottom)
-    p.paddingBottomRight[1] = Math.max(12, Math.round(maxBottom));
-  e.popup.options.autoPanPaddingTopLeft = p.paddingTopLeft;
-  e.popup.options.autoPanPaddingBottomRight = p.paddingBottomRight;
-  if (e.popup._adjustPan) e.popup._adjustPan();
+  let top = mr.bottom;
+  const bar = document.getElementById("playbar");
+  if (bar && !bar.hidden && bar.getBoundingClientRect().height)
+    top = Math.min(top, bar.getBoundingClientRect().top);
+  if (overlaysDrawer()) top = Math.min(top, document.getElementById("sheet").getBoundingClientRect().top);
+  return top;
+}
+function popupFreeStrip(el){
+  const mr = map.getContainer().getBoundingClientRect();
+  const box = el.getBoundingClientRect();
+  const overlapsX = (a,b) => a.left < b.right && a.right > b.left;
+  let top = mr.top + 12;
+  for (const sel of ["#legend-btn", "#glance", ".leaflet-control-zoom"]){
+    const control = document.querySelector(sel);
+    if (!control) continue;
+    const cr = control.getBoundingClientRect();
+    if (cr.width && cr.height && getComputedStyle(control).visibility !== "hidden" &&
+        cr.bottom > mr.top && cr.top < mr.bottom && overlapsX(cr, box))
+      top = Math.max(top, cr.bottom + 8);
+  }
+  const bottom = Math.min(mr.bottom, bottomStackTop()) - 10;
+  return { left:mr.left + 12, right:mr.right - 12, top, bottom, height:bottom - top };
+}
+let activePopup = null;
+function placeActivePopup(){
+  if (!activePopup || !activePopup.isOpen()) return;
+  const el = activePopup.getElement();
+  if (!el) return;
+  let strip = popupFreeStrip(el);
+  if (strip.height < 74) return;
+  const content = el.querySelector(".leaflet-popup-content");
+  if (content){
+    const chrome = Math.max(26, el.getBoundingClientRect().height - content.offsetHeight);
+    const want = Math.max(56, Math.round(strip.height - chrome - 8));
+    content.style.maxHeight = Math.min(overlaysDrawer() ? 168 : 210, want) + "px";
+    strip = popupFreeStrip(el);
+  }
+  const r = el.getBoundingClientRect();
+  let dx = 0, dy = 0;
+  if (r.right > strip.right) dx = r.right - strip.right;
+  if (r.left - dx < strip.left) dx = r.left - strip.left;
+  if (r.bottom > strip.bottom) dy = r.bottom - strip.bottom;
+  if (r.top - dy < strip.top) dy = r.top - strip.top;
+  if ((Math.abs(dx) >= 1 || Math.abs(dy) >= 1) && Math.abs(dy) < strip.height + 120){
+    markProgrammaticMove();
+    map.panBy([Math.round(dx), Math.round(dy)], { animate:false });
+  }
+}
+map.on("popupopen", e => {
+  activePopup = e.popup;
+  markProgrammaticMove();
+  placeActivePopup();
+  requestAnimationFrame(placeActivePopup);
+  [90,380].forEach(ms => setTimeout(placeActivePopup, ms));
 });
+map.on("popupclose", () => { activePopup = null; });
+function openPopupWhenSettled(opener){
+  let fired = false;
+  const go = () => {
+    if (fired) return;
+    fired = true;
+    clearTimeout(timer);
+    map.off("moveend", go); map.off("zoomend", go);
+    opener();
+  };
+  const timer = setTimeout(go, 420);
+  map.on("moveend", go); map.on("zoomend", go);
+}
 const legend = L.control({ position:"bottomright" });
-const LEGEND_HTML = '<i class="sw-out"></i>Still out<br><i class="sw-back"></i>Restored (timeline only)<br>' +
-  '<i class="sw-plan"></i>Planned / scheduled<br>' +
-  '<i class="sw-prov"></i>SaskPower area<br>' +
-  '<i class="sw-provplan"></i>SaskPower planned<br><i class="sw-unv"></i>Unverified' +
-  '<div class="legend-note">SaskPower updates every 2–3 hours; areas under 25 customers may not show.</div>' +
+const LEGEND_ITEMS = [
+  ["sw-out", "City outage"],
+  ["sw-back", "Restored · history"],
+  ["sw-plan", "City planned work"],
+  ["sw-prov", "SaskPower area"],
+  ["sw-provplan", "SaskPower planned"],
+  ["sw-unv", "Neighbour · unverified"],
+];
+const LEGEND_HTML = LEGEND_ITEMS.map(([cls, text]) =>
+  '<div class="lg-i"><i class="' + cls + '"></i><span>' + text + '</span></div>').join("") +
+  '<div class="legend-note"><b>Saskatoon:</b> street-level areas, customer counts and a live city feed.</div>' +
+  '<div class="legend-note"><b>SaskPower:</b> regional areas updated every 2–3 hours. Outages under 25 properties may not appear.</div>' +
   '<div class="legend-note stats-note" hidden></div>';
 legend.onAdd = () => { const d = L.DomUtil.create("div","legend");
   d.innerHTML = LEGEND_HTML;
@@ -1608,26 +1934,27 @@ fetch("/outages/stats").then(r => r.ok ? r.json() : null).then(st => {
   let txt = "Typical restore: " + dur + " · " + st.restoredCases +
     (st.restoredCases === 1 ? " restored case" : " restored cases") + " archived";
   if (st.odds && st.last24 && st.last24.cases)
-    txt += ". Last 24h touched ~" + st.odds.pctAffectedLast24 +
-      "% of Saskatoon Light & Power customers; ~" + st.odds.pctHavePowerNow + "% have power now.";
+    txt += ". Last 24h touched ~" + Number(st.odds.pctAffectedLast24).toFixed(1) +
+      "% of Saskatoon Light & Power customers; ~" + Number(st.odds.pctHavePowerNow).toFixed(1) + "% have power now.";
   document.querySelectorAll(".stats-note").forEach(el => { el.textContent = txt; el.hidden = false; });
 }).catch(() => {});
+function setLegendOpen(open, restoreFocus = false){
+  legendPanel.classList.toggle("open", open);
+  document.body.classList.toggle("legend-open", open);
+  legendBtn.setAttribute("aria-expanded", String(open));
+  if (open) map.closePopup();
+  positionPlaybar();
+  if (restoreFocus) legendBtn.focus();
+}
 legendBtn.onclick = (e) => {
   e.stopPropagation();
-  const open = legendPanel.classList.toggle("open");
-  legendBtn.setAttribute("aria-expanded", String(open));
+  setLegendOpen(!legendPanel.classList.contains("open"));
 };
 document.addEventListener("click", (e) => {
-  if (legendPanel.classList.contains("open") && !legendPanel.contains(e.target)){
-    legendPanel.classList.remove("open");
-    legendBtn.setAttribute("aria-expanded", "false");
-  }
+  if (legendPanel.classList.contains("open") && !legendPanel.contains(e.target)) setLegendOpen(false);
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && legendPanel.classList.contains("open")){
-    legendPanel.classList.remove("open");
-    legendBtn.setAttribute("aria-expanded", "false");
-  }
+  if (e.key === "Escape" && legendPanel.classList.contains("open")) setLegendOpen(false, true);
 });
 // SaskPower areas render in their own pane UNDER the city polygons
 // (overlayPane is z400), so overlaps read as a pale wash, not double-red.
@@ -1659,6 +1986,25 @@ document.querySelectorAll("[data-mode]").forEach(x =>
   x.setAttribute("aria-pressed", String(x.dataset.mode === mode)));
 let cityLoadedMode = null, provinceLoadedMode = null, provinceShown = [], cityTotals = null;
 let loadSeq = 0, provinceSeq = 0, fitShapeBounds = [];
+let regionView = "city";
+const cityCluster = L.marker([52.1332,-106.6700], {
+  interactive:true, keyboard:true, title:"Saskatoon outages — focus city", alt:"Focus Saskatoon outages",
+  icon:L.divIcon({ className:"city-cluster-wrap", html:'<span class="city-cluster"><b>0</b><span>Saskatoon</span></span>',
+    iconSize:[112,44], iconAnchor:[56,22] })
+});
+cityCluster.on("click", () => { regionView = "city"; syncRegionFocus(); fitToOutages(); });
+function updateCityCluster(){
+  const count = cityTotals && mode === "current" && !chronoActive ? cityTotals.outages : 0;
+  if (cityCluster._count !== count){
+    cityCluster._count = count;
+    cityCluster.setIcon(L.divIcon({ className:"city-cluster-wrap",
+      html:'<span class="city-cluster"><b>' + count + '</b><span>Saskatoon</span></span>',
+      iconSize:[112,44], iconAnchor:[56,22] }));
+  }
+  if (count > 0 && map.getZoom() <= 9 && !map.hasLayer(cityCluster)) cityCluster.addTo(map);
+  else if ((count <= 0 || map.getZoom() > 9) && map.hasLayer(cityCluster)) map.removeLayer(cityCluster);
+}
+map.on("zoomend", updateCityCluster);
 
 function parseCityTime(s) {
   const m = String(s || "").match(/(\\d{4})-(\\d{2})-(\\d{2}) (\\d{1,2}):(\\d{2})\\s*(AM|PM)?/i);
@@ -1684,9 +2030,7 @@ function ago(s) {
   return Math.floor(mins/60) + "h " + (mins%60) + "m ago";
 }
 function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
-function feederOf(c){ return (c.desc || "").split("_")[0] || "Unknown area"; }
 function isOut(c){ return c.curCust > 0; }
-function polyOf(c){ return (c.polygons && c.polygons[0]) || c.polygon || []; }
 function ringPairs(c){ return (c.polygons||[]).map((ring,i)=>({ ring, t:String((c.types||[])[i] ?? "") })).filter(p=>p.ring.length>=3); }
 // Same winding for every ring, else nonzero fill cancels overlaps into holes.
 function normRing(ring){
@@ -1695,14 +2039,17 @@ function normRing(ring){
     a += (ring[j][1] + ring[i][1]) * (ring[j][0] - ring[i][0]);
   return a > 0 ? [...ring].reverse() : ring;
 }
-// Current view = current state only: TYPE=1 rings are the restored portion of
-// a partially-restored case (changed green); they belong to the chronological
-// view only, never Current. Fall back to all rings if no still-out ring exists.
+// A TYPE=1 ring is a restored pocket only beside a separate TYPE=2 still-out
+// ring. A single TYPE=1 ring with customers out is the active outage itself.
+function hasPocketRing(c){ return ringPairs(c).some(p => p.t === "2"); }
+function ringLook(c, t){
+  if (t === "1" && hasPocketRing(c)) return { color:"#4ade80", out:false };
+  return { color:t === "2" ? "#f87171" : colorOf(c), out:isOut(c) };
+}
 function currentPairs(c){
   const pairs = ringPairs(c);
-  if (mode !== "current" || c.curCust <= 0) return pairs;
-  const cur = pairs.filter(p => p.t !== "1");
-  return cur.length ? cur : pairs;
+  if (mode !== "current" || c.curCust <= 0 || !hasPocketRing(c)) return pairs;
+  return pairs.filter(p => p.t !== "1");
 }
 function inCase(lat,lng,c){ return currentPairs(c).some(p=>pointInPolygon(lat,lng,p.ring)); }
 function headlinePopup(c){ return c.curCust > 0 ? homes(c.curCust) + " without power" : (c.status==="scheduled"||c.status==="planned") ? "Planned outage" : c.status==="momentary" ? "Momentary outage" : "Power restored"; }
@@ -1739,7 +2086,7 @@ function plannedSummary(o){
   // December is next year (not 11 months expired), and vice versa.
   const yr = new Date().getFullYear(), now = Date.now();
   const parseSK = (txt) => {
-    const mm = /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* (\d{1,2}) (\d{1,2}):(\d{2})\s*([AP]M)$/i.exec(txt.trim());
+    const mm = /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* (\\d{1,2}) (\\d{1,2}):(\\d{2})\\s*([AP]M)$/i.exec(txt.trim());
     if (!mm) return NaN;
     const months = {jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,sep:8,oct:9,nov:10,dec:11};
     let h = +mm[3] % 12; if (/pm/i.test(mm[5])) h += 12;
@@ -1795,7 +2142,7 @@ async function loadProvince(fly){
   const seq = ++provinceSeq, modeAtStart = mode;
   let d;
   try { const r = await fetch("/outages/province"); if (!r.ok) throw 0; d = await r.json(); }
-  catch { showToast("⚠️ Couldn't load SaskPower areas — try again"); return; }
+  catch { showToast("Couldn't load SaskPower areas — try again"); return; }
   if (seq !== provinceSeq || modeAtStart !== mode) return; // stale mode switch
   provinceData = d; provinceLoadedMode = mode; provinceShown = [];
   provinceLayer.clearLayers();
@@ -1813,9 +2160,9 @@ async function loadProvince(fly){
     provPoly._baseFill = planned ? .22 : .07; provPoly._region = o.region;
     provPoly
       .bindPopup((() => { const ps = planned ? plannedSummary(o) : null;
-        return "<b>" + esc(o.region) + "</b>" + (ps ? " · " + ps.homes + " homes<br>" + ps.meta
-          : "<br>" + esc(fmtNums(o.latest))) +
-          "<br><i>SaskPower, updated " + esc(o.updated) + "</i>"; })())
+        return '<span class="popup-source">SaskPower · regional area</span><b>' + esc(o.region) + "</b>" +
+          (ps ? "<br>" + ps.homes + " properties affected<br>" + ps.meta : "<br>" + esc(fmtNums(o.latest))) +
+          "<br><i>Updated " + esc(o.updated) + " · new feed every 2–3 hours</i>"; })(), POPUP_OPTS)
       .addTo(provinceLayer);
     provPoly.on("popupopen", () => {
       document.querySelectorAll(".card").forEach(el => {
@@ -1839,7 +2186,7 @@ async function load(){
   const a = document.getElementById("auto"); if (a) a.classList.add("busy");
   _loadInFlight = (async () => {
     try { const r = await loadInner(); _loadFails = 0; return r; }
-    catch(e){ _loadFails++; showToast('⚠️ Could not refresh — showing last data'); }
+    catch(e){ _loadFails++; showToast('Could not refresh — showing last data'); }
     finally { if (a) a.classList.remove("busy"); _loadInFlight = null; }
   })();
   return _loadInFlight;
@@ -1852,7 +2199,6 @@ async function loadInner(){
   if (seq !== loadSeq || modeAtStart !== mode) return; // stale mode switch
   lastCases = data.cases; cityLoadedMode = mode; cityTotals = data.totals;
   updateHeaderCounts();
-  const stillOut = data.totals.customersStillOut;
   window._fetchedAt = Date.parse(data.fetchedAt); tickUpdated();
   // Unchanged data (most 60s polls): skip full polygon/card rebuild —
   // the main-thread cost on dumb devices. Header/verdict still refresh.
@@ -1883,9 +2229,9 @@ async function loadInner(){
   if (unifyLive){
     const buckets = new Map();
     for (const c of cases) for (const {ring,t} of ringPairs(c)){
-      if (t === "1" && c.curCust > 0) continue; // restored pocket: timeline only
-      const rc = t === "1" ? "#4ade80" : t === "2" ? "#f87171" : colorOf(c);
-      const rout = t === "2" ? true : t === "1" ? false : isOut(c);
+      const look = ringLook(c, t);
+      if (!look.out && hasPocketRing(c) && c.curCust > 0) continue;
+      const rc = look.color, rout = look.out;
       const key = rc + "|" + (rout ? .32 : .10);
       if (!buckets.has(key)) buckets.set(key, { rc, op: rout ? .32 : .10, rings: [] });
       buckets.get(key).rings.push(normRing(ring));
@@ -1896,19 +2242,29 @@ async function loadInner(){
   }
   const list = document.getElementById("list");
   const savedScroll = list.scrollTop;
-  list.innerHTML = cases.length ? "" : '<div class="empty">' + (mode === "scheduled" ? "No scheduled outages." : "No outages right now. 🎉") + '</div>';
-  let lastGroup = null;
+  const groupDetail = mode === "scheduled" ? "planned work" : chronoActive ? "history at selected time" : "live feed · customer counts";
+  list.innerHTML = '<div class="group city-group"><b>Saskatoon Light &amp; Power</b><span>' + groupDetail + '</span></div>';
+  if (!cases.length){
+    const quietCity = mode === "current" && !chronoActive && cityTotals &&
+      cityTotals.outages === 0 && cityTotals.customersStillOut === 0;
+    list.innerHTML += quietCity ? '<div class="empty"><strong>No Saskatoon outages reported</strong></div>' :
+      '<div class="empty"><strong>' + (mode === "scheduled" ? "No city maintenance scheduled" : "No Saskatoon outages reported") +
+      '</strong>Saskatoon Light &amp; Power shows no active ' + (mode === "scheduled" ? "planned work." : "outage areas.") +
+      '<span>SaskPower regional areas are separate below. Neighbour reports never change official totals.</span></div>';
+  }
 
   for (const c of cases){
     const color = colorOf(c), out = isOut(c);
     const isSched = c.status === "scheduled" || c.status === "planned";
-    const popup = "<b>" + headlinePopup(c) + "</b>" + (areaCache[areaKey(c)] ? "<br>" + esc(areaCache[areaKey(c)]) : "") + (isSched
+    const popup = '<span class="popup-source">Saskatoon Light &amp; Power · ' + (isSched ? "planned work" : "city feed") + '</span>' +
+      (areaCache[areaKey(c)] ? "<b>" + esc(areaCache[areaKey(c)]) + "</b><br>" : "") +
+      "<b>" + headlinePopup(c) + "</b>" + (isSched
       ? "<br>Starts " + fmtTime(c.outTime) + " (" + ago(c.outTime) + ")" +
         "<br>Ends " + fmtTime(c.restoreTime) +
         "<br><b>" + c.initCust.toLocaleString() + "</b> homes affected"
       : "<br>Out since " + fmtTime(c.outTime) + " (" + ago(c.outTime) + ")" +
         (c.initCust > c.curCust ? "<br><b>" + c.curCust.toLocaleString() + "</b> still out of " + c.initCust.toLocaleString() + " affected" : "") +
-        (c.restoreTime ? "<br>Est. restore: " + fmtTime(c.restoreTime) : "<br>No restore estimate yet")) +
+        (c.restoreTime ? "<br>Estimated restoration: " + fmtTime(c.restoreTime) : "<br>Restoration estimate not provided")) +
       (c.cause && c.cause.toLowerCase() !== "unknown" ? "<br>Cause: " + esc(c.cause) : "") +
       (c.message ? "<br>" + esc(c.message) : "");
     let shape = null;
@@ -1916,8 +2272,7 @@ async function loadInner(){
     if (pairs.length){
       shape = L.layerGroup();
       pairs.forEach(({ring,t})=>{
-        const rc = t === "1" ? "#4ade80" : t === "2" ? "#f87171" : color;
-        const rout = t === "2" ? true : t === "1" ? false : out;
+        const look = ringLook(c, t), rc = look.color, rout = look.out;
         L.polygon(ring, unifyLive
           ? { stroke:false, color: rc, weight:3, fillColor: rc, fillOpacity:0.001, opacity:0.95 }
           : { color: rc, weight: rout?2.5:1.5, fillColor: rc,
@@ -1926,8 +2281,9 @@ async function loadInner(){
       shape.getBounds = () => L.latLngBounds(pairs.map(p=>p.ring).flat());
       shape.setStyle = (st) => shape.eachLayer(l => l.setStyle && l.setStyle(
         unifyLive ? { stroke: (st.weight || 0) >= 5, weight:3 } : st));
-      shape.openPopup = () => { const f = shape.getLayers()[0]; if (f) f.openPopup(); };
-      shape.bindPopup = (p) => { shape.eachLayer(l=>l.bindPopup(p)); return shape; };
+      shape.openPopup = (latlng) => { const f = shape.getLayers()[0];
+        if (f) f.openPopup(latlng || shape.getBounds().getCenter()); };
+      shape.bindPopup = (p) => { shape.eachLayer(l=>l.bindPopup(p, POPUP_OPTS)); return shape; };
       shape.on = (ev, fn) => { shape.eachLayer(l=>l.on(ev, fn)); return shape; };
     }
     else if (Number.isFinite(c.lat) && Number.isFinite(c.lng))
@@ -1968,7 +2324,11 @@ async function loadInner(){
       if (chronoActive){ renderChrono();
         const pairs = currentPairs(c);
         if (pairs.length) fitCamera(L.latLngBounds(pairs.map(p=>p.ring).flat()).pad(0.25), { maxZoom: 16 });
-      } else if (s){ if (s.getBounds) fitCamera(s.getBounds().pad(0.25), { maxZoom: 16 }); else centerPoint(s.getLatLng().lat, s.getLatLng().lng, 15); s.openPopup(); }
+      } else if (s){
+        if (s.getBounds) fitCamera(s.getBounds().pad(0.25), { maxZoom: 16 });
+        else centerPoint(s.getLatLng().lat, s.getLatLng().lng, 15);
+        openPopupWhenSettled(() => s.openPopup());
+      }
     };
     card.onclick = activate;
     card.tabIndex = 0; card.setAttribute("role","button");
@@ -1989,17 +2349,73 @@ async function loadInner(){
       historyBySerial._ids !== (lastCases||[]).map(c => c.serial).sort().join(","))) ensureHistory();
   if (checkedPoint && !chronoActive) showVerdict(checkedPoint.lat, checkedPoint.lng, checkedLabel || null);
 }
+function chronoTotals(t){
+  let out = 0, homes = 0, affected = 0;
+  for (const c of timelineCases()){
+    if (c.status === "scheduled" || c.status === "planned") continue;
+    const n = countAt(c, t);
+    if (n === null) continue;
+    affected += c.initCust || n || 0;
+    if (n > 0){ out++; homes += n; }
+  }
+  let prov = 0;
+  for (const entry of chronoProvinceEntries()){
+    const st = provStateAt(entry, t);
+    if (st && st.state === "out") prov++;
+  }
+  return { out, homes, affected, prov };
+}
 function updateHeaderCounts(){
   if (!cityTotals) return;
   const sched = mode === "scheduled";
-  const prov = provinceLoadedMode === mode ? provinceShown.length : 0;
-  document.getElementById("s-outages").textContent = sched ? cityTotals.outages + prov : cityTotals.outages;
-  document.getElementById("s-still").textContent = sched ? prov : cityTotals.customersStillOut.toLocaleString();
-  document.getElementById("s-affected").textContent = sched ? cityTotals.customersAffected.toLocaleString() : cityTotals.customersAffected.toLocaleString();
-  document.getElementById("s-outages-l").textContent = sched ? "planned" : "outages";
-  document.getElementById("s-still-l").textContent = sched ? "SaskPower areas" : "without power";
-  document.getElementById("s-affected-l").textContent = sched ? "city homes" : (chronoActive ? "affected · live" : "affected");
-  document.querySelector(".stat.hot").style.setProperty("--hot", sched ? "#60a5fa" : "#f87171");
+  let prov = provinceLoadedMode === mode ? provinceShown.length : 0;
+  let cityCount = cityTotals.outages;
+  let still = cityTotals.customersStillOut;
+  let affected = cityTotals.customersAffected;
+  const ev = chronoActive ? timeline[+document.getElementById("play-range").value] : null;
+  const then = ev ? chronoTotals(ev.t) : null;
+  if (then){
+    cityCount = then.out;
+    still = then.homes;
+    affected = then.affected;
+    prov = then.prov;
+  }
+  document.getElementById("s-outages").textContent = cityCount.toLocaleString();
+  document.getElementById("s-still").textContent = (sched ? prov : still).toLocaleString();
+  document.getElementById("s-affected").textContent = affected.toLocaleString();
+  document.getElementById("s-outages-l").textContent = then ?
+    (cityCount === 1 ? "area out then" : "areas out then") : sched ? "city planned" : "outages";
+  document.getElementById("s-still-l").textContent = then ? "homes out then" : sched ? "regional planned" : "homes out";
+  document.getElementById("s-affected-l").textContent = then ? "affected then" : sched ? "city homes" :
+    cityCount === 0 && still === 0 ? "recently affected" : "affected";
+  const stillOut = then ? then.homes : sched ? prov : still;
+  document.querySelector(".stat.hot").style.setProperty("--hot", sched ? "#60a5fa" : stillOut === 0 ? "#34d399" : "#fb7185");
+  document.body.classList.toggle("quiet", !sched && !chronoActive && cityCount === 0 && still === 0);
+  const countLabel = cityCount + " city · " + prov + " regional" + (then ? " · then" : "");
+  document.getElementById("list-count").textContent = countLabel;
+  document.querySelector(".handle-title").textContent = countLabel;
+  document.querySelector(".feed-name-short").textContent = sched ? "SL&P · planned" : chronoActive ? "SL&P · history" : "SL&P · live";
+  document.querySelector(".feed-detail").textContent = "SaskPower " + prov + " · 2–3h";
+  document.querySelector(".feed-label").setAttribute("aria-label", (sched ? "Saskatoon Light and Power planned work" :
+    chronoActive ? "Saskatoon Light and Power historical view" : "Saskatoon Light and Power live city feed") +
+    "; SaskPower " + prov + " regional areas, updates every 2 to 3 hours");
+  updateCityCluster();
+  updateGlance();
+  tickUpdated();
+}
+function updateGlance(){
+  const el = document.getElementById("glance");
+  const ready = provinceLoadedMode === mode && cityLoadedMode === mode;
+  const quiet = ready && mode === "current" && !chronoActive && cityTotals &&
+    cityTotals.outages === 0 && cityTotals.customersStillOut === 0;
+  if (!quiet){ el.hidden = true; el.innerHTML = ""; return; }
+  const prov = provinceShown.length;
+  const action = regionView === "province" ? "Focus Saskatoon" : "View province";
+  const status = prov ? prov + (prov === 1 ? " SaskPower area" : " SaskPower areas") + " active (2–3h updates)" :
+    "No SaskPower areas reported";
+  el.innerHTML = "<b>All clear in Saskatoon</b><span>" + status + " · " + action + "</span>";
+  el.setAttribute("aria-label", "All clear in Saskatoon. " + status + ". " + action + ".");
+  el.hidden = false;
 }
 // SaskPower state at playhead time, shared by chrono polygons and drawer
 // cards so they always agree. Archived regions use real snapshots;
@@ -2055,7 +2471,7 @@ function chronoProvinceEntries(){
 // with the playhead like city cards.
 function appendChronoProvinceCards(list){
   const entries = chronoProvinceEntries();
-  const empty = list.querySelector(".empty"); if (empty && entries.length) empty.remove();
+  if (entries.length) list.insertAdjacentHTML("beforeend", '<div class="group province-group"><b>SaskPower</b><span>regional history</span></div>');
   for (const entry of entries){
     const card = document.createElement("article");
     card.className = "card province-card chrono-province-card";
@@ -2073,7 +2489,7 @@ function appendChronoProvinceCards(list){
       const pts = (entry.polygons || []).flat();
       if (pts.length) fitCamera(L.latLngBounds(pts).pad(0.15), { maxZoom: 13 });
       const hit = chronoCache.get("prov:" + entry.region + ":0");
-      if (hit) setTimeout(() => hit.layer.openPopup(), 380);
+      if (hit) openPopupWhenSettled(() => hit.layer.openPopup());
     };
     card.onkeydown = (e) => { if (e.key === "Enter" || e.key === " "){ e.preventDefault(); card.onclick(); } };
     list.appendChild(card);
@@ -2113,10 +2529,11 @@ function refreshChronoProvinceCards(t){
 // them the map showed 13 blue areas the list/counts pretended didn't exist.
 function appendProvinceCards(){
   const list = document.getElementById("list");
-  list.querySelectorAll(".province-card").forEach(el => el.remove());
+  list.querySelectorAll(".province-card,.province-group").forEach(el => el.remove());
   if (chronoActive){ appendChronoProvinceCards(list); return; }
   if (provinceLoadedMode !== mode || cityLoadedMode !== mode) return;
-  const empty = list.querySelector(".empty"); if (empty && provinceShown.length) empty.remove();
+  if (provinceShown.length) list.insertAdjacentHTML("beforeend",
+    '<div class="group province-group"><b>SaskPower</b><span>regional · updates every 2–3h</span></div>');
   for (const o of provinceShown){
     const card = document.createElement("article");
     const isPlanned = mode === "scheduled";
@@ -2128,7 +2545,7 @@ function appendProvinceCards(){
       (isPlanned ? "Planned · " : "SaskPower outage · ") + esc(o.region) +
       (ps ? " · " + ps.homes + " homes" : "") + "</h2>" +
       '<div class="meta">' + (ps ? ps.meta + "<br>" : (fmtNums(o.latest) ? esc(fmtNums(o.latest)) + "<br>" : "")) +
-      "<i>SaskPower, updated " + esc(o.updated) + "</i></div>";
+      "<i>Regional area · updated " + esc(o.updated) + " · feed every 2–3h</i></div>";
     card.onclick = () => {
       shrinkDrawerForCentering();
       selectedSerial = null; selectedRegion = o.region;
@@ -2140,69 +2557,106 @@ function appendProvinceCards(){
       if (pts.length) fitCamera(L.latLngBounds(pts).pad(0.15), { maxZoom: 13 });
       let target = null;
       provinceLayer.eachLayer(l => { if (!target && l._region === o.region) target = l; });
-      if (target) setTimeout(() => target.openPopup(), 380);
+      if (target) openPopupWhenSettled(() => target.openPopup());
     };
     card.onkeydown = (e) => { if (e.key === "Enter" || e.key === " "){ e.preventDefault(); card.onclick(); } };
     list.appendChild(card);
   }
-  if (mode === "scheduled")
-    [...list.querySelectorAll(".card")]
-      .sort((a,b) => (parseFloat(a.dataset.start)||Infinity) - (parseFloat(b.dataset.start)||Infinity))
-      .forEach(el => list.appendChild(el));
+  if (mode === "scheduled"){
+    const byStart = (a,b) => (parseFloat(a.dataset.start)||Infinity) - (parseFloat(b.dataset.start)||Infinity);
+    const provinceGroup = list.querySelector(".province-group");
+    [...list.querySelectorAll(".card:not(.province-card)")].sort(byStart)
+      .forEach(el => provinceGroup ? list.insertBefore(el, provinceGroup) : list.appendChild(el));
+    [...list.querySelectorAll(".province-card")].sort(byStart).forEach(el => list.appendChild(el));
+  }
 }
 // Fit only once BOTH city + province data for the CURRENT mode are in:
 // fitting mid-switch used the previous mode's province bounds (whole
 // province in Current, Saskatoon-only in Scheduled) — the framing bug.
 let firstFit = true;
+function syncRegionFocus(){
+  const province = regionView === "province";
+  document.body.classList.toggle("province-view", province);
+  document.getElementById("region-focus-label").textContent = province ? "Saskatoon view" : "View province";
+  document.getElementById("region-focus").setAttribute("aria-label", province ?
+    "Focus Saskatoon outage areas" : "Show all Saskatchewan outage areas");
+  updateGlance();
+}
+document.getElementById("region-focus").onclick = () => {
+  regionView = regionView === "city" ? "province" : "city";
+  syncRegionFocus();
+  fitToOutages();
+};
+document.getElementById("glance").onclick = () => {
+  regionView = regionView === "province" ? "city" : "province";
+  syncRegionFocus();
+  fitToOutages();
+};
+function unionBounds(bounds){
+  return bounds.reduce((a,x) => a.extend(x),
+    L.latLngBounds(bounds[0].getSouthWest(), bounds[0].getNorthEast()));
+}
 function tryFit(){
   if (fittedOnce) { updateResetToast(); return; }
   if (cityLoadedMode !== mode || provinceLoadedMode !== mode) return;
   fittedOnce = true;
   (window._fittedModes = window._fittedModes || {})[mode] = true;
   if (checkedPoint){ centerPoint(checkedPoint.lat, checkedPoint.lng, 15); return; }
-  // Initial view = whole map: every active polygon/case in frame, plus the
-  // visitor's cf-location point when in Saskatchewan (location informs the
-  // fit, never crops it). Cropped polygons read as a rendering bug.
-  const includeMe = firstFit && _cfInSK;
-  firstFit = false;
-  fitToOutages(false, includeMe);
+  const hasCityGeometry = [...shapes.values()].some(s => s.getBounds);
+  if (firstFit){
+    regionView = _cfInSK && CF_LOC.city && CF_LOC.city !== "Saskatoon" ? "province" : hasCityGeometry ? "city" : "province";
+    firstFit = false;
+  }
+  if (mode === "current" && !hasCityGeometry && regionView === "city") regionView = "province";
+  syncRegionFocus();
+  fitToOutages(false, false);
 }
 function fitToOutages(full = true, includeMe = false){
   const cityBounds = [];
   for (const s of shapes.values()) if (s.getBounds) cityBounds.push(s.getBounds());
-  const bounds = [...cityBounds];
+  const provinceBounds = [];
   if (provinceLoadedMode === mode)
-    provinceLayer.eachLayer(l => { if (l.getBounds) bounds.push(l.getBounds()); });
-  if (!bounds.length){ fitBoundsCache = null; fitShapeBounds = []; updateResetToast(); return; }
+    provinceLayer.eachLayer(l => { if (l.getBounds) provinceBounds.push(l.getBounds()); });
+  const bounds = regionView === "province" ? [...cityBounds,...provinceBounds] : cityBounds;
+  if (!bounds.length){
+    fitShapeBounds = provinceBounds;
+    fitBoundsCache = L.latLngBounds([[52.06,-106.81],[52.21,-106.53]]);
+    centerPoint(52.1332,-106.6700,11,false);
+    fitBoundsCache = map.getBounds();
+    updateResetToast();
+    return;
+  }
   fitShapeBounds = bounds;
-  // extend() mutates: union into a clone, or cityBounds[0] silently becomes
-  // the whole-province bounds and the city framing fits that instead.
-  const union = (arr) => arr.reduce((a,x)=>a.extend(x),
-    L.latLngBounds(arr[0].getSouthWest(), arr[0].getNorthEast()));
-  const b = union(bounds);
+  const b = unionBounds(bounds);
   fitBoundsCache = b;
-  if (includeMe) b.extend([+CF_LOC.lat, +CF_LOC.lng]);
-  // Whole map: city + province together, padded for drawer/playbar so no
-  // polygon is cropped by the sheet.
-  fitCamera(b, { maxZoom: 13, minZoom: 6 });
+  if (includeMe && regionView === "province" && _cfInSK) b.extend([+CF_LOC.lat, +CF_LOC.lng]);
+  fitCamera(b, regionView === "province" ? { maxZoom:13, minZoom:6 } : { maxZoom:13, minZoom:10 });
   positionResetToast();
 }
 let fitBoundsCache = null;
 function positionResetToast(){
   const toast = document.getElementById("reset-toast");
-  if (window.innerWidth > 760){ toast.style.bottom = ""; return; }
   const bar = document.getElementById("playbar");
-  const sheetH = document.getElementById("sheet").getBoundingClientRect().height;
-  toast.style.bottom = (sheetH + (bar.hidden ? 12 : 24 + bar.getBoundingClientRect().height)) + "px";
+  const barH = bar.hidden ? 0 : bar.getBoundingClientRect().height;
+  if (overlaysDrawer()){
+    const sheetH = document.getElementById("sheet").getBoundingClientRect().height;
+    toast.style.left = "50%";
+    toast.style.bottom = (sheetH + (barH ? barH + 28 : 14)) + "px";
+  } else if (pageLayout() === "landscape"){
+    toast.style.left = "calc((100% - 280px) / 2)";
+    toast.style.bottom = (barH ? barH + 24 : 16) + "px";
+  } else {
+    toast.style.left = "calc(50% + 170px)";
+    toast.style.bottom = (barH ? barH + 28 : 18) + "px";
+  }
 }
 function updateResetToast(){
   const toast = document.getElementById("reset-toast");
   positionResetToast();
   if (!fitBoundsCache){ toast.hidden = true; return; }
   const view = map.getBounds();
-  // Hide when already framed on all outages (province-wide fit included —
-  // the old zoom>=11 rule could never hide it there), or zoomed in on any
-  // shown outage. Show when panned/zoomed away from every outage.
+  // Hide while the selected city/province frame or a visible outage remains
+  // in view; offer a reset after the user pans away from every outage.
   const framedAll = view.contains(fitBoundsCache);
   const atOutage = map.getZoom() >= 9 && fitShapeBounds.some(b => view.intersects(b));
   const framedWide = map.getZoom() <= 7 && view.intersects(fitBoundsCache);
@@ -2216,9 +2670,10 @@ document.getElementById("reset-toast").onclick = () => { clearAddressForNavigati
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   pendingShareT = null;
   mode = b.dataset.mode; fittedOnce = false; // refit per switch: returning to Current must not keep Scheduled province framing
+  regionView = "city"; syncRegionFocus();
   document.body.classList.toggle("scheduled", mode === "scheduled");
   sheet.classList.remove("collapsed","expanded");
-  document.getElementById("list").style.maxHeight = ""; drawerState = "peek";
+  document.getElementById("list").style.maxHeight = ""; document.getElementById("list").scrollTop = 0; drawerState = "peek";
   positionPlaybar();
   stopPlayback(); exitChrono(false);
   syncReportVisibility();
@@ -2282,7 +2737,10 @@ function syncReportVisibility(){
   const hasCheckedAddress = !!(checkedPoint && checkedQuery &&
     addrEl && addrEl.value.trim() === checkedQuery);
   if (btn) btn.hidden = !(show && hasCheckedAddress);
-  if (!show) document.querySelectorAll(".menu").forEach(m => m.hidden = true);
+  if (!show || (btn && btn.hidden)){
+    document.querySelectorAll(".menu").forEach(m => m.hidden = true);
+    if (btn) btn.setAttribute("aria-expanded","false");
+  }
 }
 let lastReports = [];
 async function loadReports(){
@@ -2295,10 +2753,12 @@ async function loadReports(){
       let opacity = Math.max(0.15, 1 - ageH / 6);
       const superseded = rep.kind !== "back" && (lastCases||[]).some(c => c.curCust === 0 && inCase(rep.lat, rep.lng, c));
       if (superseded) opacity *= 0.3;
-      const color = rep.kind === "back" ? "#4ade80" : rep.kind === "light" ? "#fbbf24" : "#f87171";
+      const color = rep.kind === "back" ? "#34d399" : rep.kind === "light" ? "#fbbf24" : "#c084fc";
       const label = rep.kind === "back" ? "Power back" : rep.kind === "light" ? "Traffic light out" : "Power out";
-      L.circle([rep.lat, rep.lng], { radius:60, color, weight:2, fillColor:color, fillOpacity:0.55*opacity, opacity })
-        .bindPopup("<b>" + label + "</b> — reported " + Math.round(ageH*60) + " min ago")
+      L.circle([rep.lat, rep.lng], { radius:60, color, weight:2, dashArray:"3 4", fillColor:color,
+        fillOpacity:.12*opacity, opacity })
+        .bindPopup('<span class="popup-source">Neighbour report · unverified</span><b>' + label + "</b><br>Reported " +
+          Math.max(0,Math.round(ageH*60)) + " min ago<br>Community corroboration only; official totals are unchanged.", POPUP_OPTS)
         .addTo(reportLayer);
     }
     syncReportVisibility();
@@ -2308,13 +2768,46 @@ let checkedPoint = null, checkedQuery = null, checkedLabel = "";
 function setVerdict(kind, html){
   const out = document.getElementById("addr-result");
   out.className = "v-" + kind;
-  out.innerHTML = '<span class="vdot" aria-hidden="true"></span><span>' + html + "</span>";
+  out.innerHTML = '<span class="vdot" aria-hidden="true"></span><div class="verdict-copy">' + html + "</div>";
   out.hidden = false;
+}
+function nearbyReportCounts(lat,lng){
+  const near = { out:0, back:0 };
+  for (const r of lastReports){
+    if (Date.now() - r.ts > 6 * 3600000 || !["out","back"].includes(r.kind)) continue;
+    const dy = (r.lat - lat) * 111320;
+    const dx = (r.lng - lng) * 111320 * Math.cos(lat * Math.PI / 180);
+    if (Math.hypot(dx,dy) > 600) continue;
+    near[r.kind]++;
+  }
+  return near;
+}
+function richVerdict(kind, opts){
+  const facts = (opts.facts || []).map(f => '<span class="verdict-fact"><b>' + esc(f.value) + '</b> ' +
+    esc(f.label) + '</span>').join("");
+  const phone = opts.phone === "city" ? '<a href="tel:3069752414">Call SL&amp;P · 306-975-2414</a>' :
+    opts.phone === "province" ? '<a href="tel:3102220">Call SaskPower · 310-2220</a>' :
+    opts.phone === "both" ? '<a href="tel:3069752414">SL&amp;P · 306-975-2414</a><a href="tel:3102220">SaskPower · 310-2220</a>' : "";
+  let community = "";
+  if (mode === "current" && !chronoActive){
+    const near = nearbyReportCounts(opts.lat,opts.lng);
+    community = near.out ? near.out + (near.out === 1 ? " neighbour report nearby" : " neighbour reports nearby") +
+      " · unverified, not in official totals" : "No neighbour reports nearby · not in official totals";
+    if (near.back) community += ". " + near.back + " report power back";
+  }
+  setVerdict(kind, '<div class="verdict-kicker">' + esc(opts.source) + '</div>' +
+    '<strong class="verdict-title">' + esc(opts.title) + '</strong>' +
+    (opts.place ? '<div class="verdict-place">' + esc(opts.place) + '</div>' : "") +
+    (facts ? '<div class="verdict-facts">' + facts + '</div>' : "") +
+    (opts.note ? '<div class="verdict-note">' + esc(opts.note) + '</div>' : "") +
+    (community ? '<div class="verdict-reports">' + esc(community) + '</div>' : "") +
+    (phone ? '<div class="verdict-actions">' + phone + '</div>' : ""));
 }
 function clearChecked(fit){
   checkedPoint = null; checkedQuery = null; checkedLabel = "";
   document.getElementById("addr-result").hidden = true;
   document.getElementById("report-btn").hidden = true;
+  document.getElementById("report-btn").setAttribute("aria-expanded","false");
   document.querySelectorAll(".menu").forEach(m => m.hidden = true);
   if (window._meMarker){ map.removeLayer(window._meMarker); window._meMarker = null; }
   if (window._meRing){ map.removeLayer(window._meRing); window._meRing = null; }
@@ -2339,29 +2832,59 @@ let checkedAccuracy = null;
 async function showVerdict(lat, lng, label){
   const ptAtStart = checkedPoint;
   if (!provinceData) await loadProvince().catch(()=>{});
-  if (ptAtStart && checkedPoint !== ptAtStart) return; // cleared while loading
+  if (ptAtStart && checkedPoint !== ptAtStart) return;
   if (cityLoadedMode !== mode || !provinceData){
-    setVerdict("warn", "Couldn't check yet — data still loading, try again in a moment");
+    setVerdict("warn", "Could not check yet — outage data is still loading. Try again in a moment.");
     return;
   }
-  const rough = checkedAccuracy && checkedAccuracy > 300 ? " · location is rough" : "";
+  const rough = checkedAccuracy && checkedAccuracy > 300 ? " Location accuracy is approximate." : "";
+  const place = label || (checkedQuery === "Dropped pin" ? "Dropped pin" : "Your location");
   const inside = (lastCases||[]).filter(c => inCase(lat,lng,c) &&
     (mode === "scheduled" ? (c.status === "scheduled" || c.status === "planned") : c.curCust > 0));
-  const spIn = provinceData ? provinceData.outages.filter(o => !(o.restoredBool ?? /restored/i.test(o.latest)) &&
+  const spIn = provinceData.outages.filter(o => !(o.restoredBool ?? /restored/i.test(o.latest)) &&
     (mode === "scheduled" ? ((o.plannedBool ?? /^planned$/i.test(o.planned)) && !plannedExpired(o)) : !(o.plannedBool ?? /^planned$/i.test(o.planned))) &&
-    o.polygons.some(p => pointInPolygon(lat,lng,p))) : [];
-  const at = label ? " at <b>" + esc(label) + "</b>" : " where you are";
+    o.polygons.some(p => pointInPolygon(lat,lng,p)));
   if (mode === "scheduled"){
-    if (inside.length) setVerdict("warn", "Planned outage" + at + " · starts " + fmtTime(inside[0].outTime));
-    else if (spIn.length) setVerdict("warn", "SaskPower planned outage" + at + " · " + esc(spIn[0].region));
-    else setVerdict("ok", "No planned outage" + at + rough);
+    if (inside.length){
+      const c = inside[0];
+      richVerdict("warn", { lat, lng, source:"Saskatoon Light & Power · planned work",
+        title:"Planned outage at this address", place,
+        facts:[{ value:fmtTime(c.outTime), label:"starts" },{ value:fmtTime(c.restoreTime), label:"ends" },
+          { value:homes(c.initCust), label:"affected" }],
+        note:(c.cause && c.cause.toLowerCase() !== "unknown" ? "Work: " + c.cause + ". " : "") +
+          "Plan for the full published window.", phone:"city" });
+    } else if (spIn.length){
+      const o = spIn[0], ps = plannedSummary(o);
+      richVerdict("warn", { lat, lng, source:"SaskPower · regional planned work",
+        title:"Planned SaskPower outage in this area", place:place + " · " + o.region,
+        facts:ps ? [{ value:ps.homes, label:"properties affected" },{ value:o.updated, label:"feed update" }] :
+          [{ value:o.updated, label:"feed update" }],
+        note:o.latest, phone:"province" });
+    } else richVerdict("ok", { lat, lng, source:"Both utilities · planned work",
+      title:"No planned outage reported here", place,
+      note:"Switch to Current to check active outages. Planned work can change; confirm with your utility.", phone:"both" });
   } else if (inside.length){
-    setVerdict("out", (label ? "Outage" + at : "You're in an outage") + " · " +
-      homes(inside[0].curCust) + " still out" + rough);
+    const c = [...inside].sort((a,b) => b.curCust - a.curCust)[0];
+    const area = areaCache[areaKey(c)];
+    richVerdict("out", { lat, lng, source:"Saskatoon Light & Power · live city feed",
+      title:"Power is out at this location", place:place + (area && !String(place).includes(area) ? " · " + area : ""),
+      facts:[{ value:homes(c.curCust), label:"still out" },
+        { value:c.restoreTime ? fmtTime(c.restoreTime) : "Not provided", label:"estimated restore" },
+        { value:playTime(parseCityTime(c.outTime).getTime()), label:"started" }],
+      note:(c.cause && c.cause.toLowerCase() !== "unknown" ? c.cause + " · " : "") +
+        (c.message || "The city has confirmed this outage area.") + rough, phone:"city" });
   } else if (spIn.length){
-    setVerdict("out", "SaskPower outage" + at + " · " + esc(spIn[0].region));
+    const o = spIn[0];
+    richVerdict("out", { lat, lng, source:"SaskPower · regional outage",
+      title:"SaskPower outage in this area", place:place + " · " + o.region,
+      facts:[{ value:o.updated, label:"last feed update" },{ value:"2–3 hours", label:"update cadence" },
+        { value:"Not published", label:"customer count" }],
+      note:o.latest + rough, phone:"province" });
   } else {
-    setVerdict("ok", "No outage" + at + rough + " · if your power is out, check your breaker");
+    richVerdict("ok", { lat, lng, source:"Saskatoon Light & Power + SaskPower",
+      title:"No utility outage reported here", place,
+      note:"If your power is out, check your breaker first. Still out? Contact your utility below." + rough,
+      phone:"both" });
   }
 }
 function toggleMenu(id){
@@ -2393,7 +2916,10 @@ async function sendReport(kind, lat, lng){
       body: JSON.stringify({ lat, lng, kind }) });
     const d = await r.json().catch(() => ({}));
     if (r.ok){
-      setVerdict("ok", "Reported — thank you. Fades over 6 hours.");
+      setVerdict("ok", "<strong>Report received — thank you.</strong><br>Your unverified neighbour report fades over 6 hours. Official totals are unchanged.");
+      const reportedPoint = checkedPoint;
+      setTimeout(() => { if (reportedPoint && checkedPoint === reportedPoint && !chronoActive)
+        showVerdict(reportedPoint.lat, reportedPoint.lng, checkedLabel || null); }, 3200);
       loadReports();
     } else setVerdict("warn", esc(d.error || "Report failed — try again"));
   } catch { setVerdict("warn", "Report failed — try again"); }
@@ -2402,7 +2928,7 @@ async function sendReport(kind, lat, lng){
 document.querySelectorAll("[data-report]").forEach(b => b.onclick = () => {
   const kind = b.dataset.report;
   document.querySelectorAll(".menu").forEach(m => m.hidden = true);
-  const out = document.getElementById("addr-result");
+  document.getElementById("report-btn").setAttribute("aria-expanded","false");
   if (checkedPoint){ sendReport(kind, checkedPoint.lat, checkedPoint.lng); return; }
   setVerdict("info", "Getting your location…");
   navigator.geolocation.getCurrentPosition(
@@ -2442,11 +2968,14 @@ function drawerMaxH(){
   const bar = document.getElementById("playbar");
   const barH = bar && !bar.hidden ? bar.getBoundingClientRect().height + 12 : 0;
   const mr = map.getContainer().getBoundingClientRect();
-  // Leave a usable map strip (seg + ~90px) above playbar+drawer.
-  const handleH = handle.getBoundingClientRect().height || 40;
-  return Math.max(120, mr.height - handleH - barH - 150);
+  const handleH = handle.getBoundingClientRect().height || 48;
+  return Math.max(140, mr.height - handleH - barH - 120);
 }
-function peekH(){ return Math.min(Math.round(window.innerHeight * 0.30), drawerMaxH()); }
+function peekH(){
+  const mh = map.getContainer().getBoundingClientRect().height;
+  const h = MQ_SHORT_PORTRAIT.matches ? 62 : Math.min(132, Math.max(84, mh * .2));
+  return Math.min(h, drawerMaxH());
+}
 // Expanded tap state == max drag height: previously tap-expanded used
 // innerHeight-300 while dragging capped far lower, so the two disagreed
 // and expanded could bury the seg/playbar.
@@ -2457,7 +2986,7 @@ function expandedH(){ return drawerMaxH(); }
 // was centred under the sheet+playbar.
 function panForDrawerDelta(oldSheetH, newSheetH){
   const delta = newSheetH - oldSheetH;
-  if (window.innerWidth > 760 || Math.abs(delta) < 2) return;
+  if (!overlaysDrawer() || Math.abs(delta) < 2) return;
   markProgrammaticMove();
   map.panBy([0, delta / 2], { animate:false });
 }
@@ -2468,23 +2997,21 @@ function setDrawer(state, px, pan = true){
   if (state === "collapsed"){ list.style.maxHeight = "0px"; sheet.classList.add("collapsed"); }
   else if (state === "peek"){ list.style.maxHeight = ""; }
   else if (state === "expanded"){ list.style.maxHeight = expandedH() + "px"; sheet.classList.add("expanded"); }
-  else if (px <= 2){ list.style.maxHeight = "0px"; sheet.classList.add("collapsed"); state = "collapsed"; }
+  else if (px <= 24){ list.style.maxHeight = "0px"; sheet.classList.add("collapsed"); state = "collapsed"; }
   else { list.style.maxHeight = Math.max(0, Math.min(drawerMaxH(), Math.round(px))) + "px"; }
   drawerState = state;
   handle.setAttribute("aria-expanded", String(state !== "collapsed"));
   positionPlaybar();
   if (pan) panForDrawerDelta(oldH, sheet.getBoundingClientRect().height);
 }
-// Centering a target under a tall drawer frames it into a sliver.
-// Shrink to peek first (standard map behaviour), then frame in the
-// real visible strip. No pan: the fit/centre that follows supersedes it.
+// Selecting a location or card prioritizes the map: collapse the mobile
+// drawer to its summary handle before fitting and opening the popup.
 function shrinkDrawerForCentering(){
-  if (window.innerWidth > 760) return;
-  if (drawerList().getBoundingClientRect().height > peekH() + 24)
-    setDrawer("peek", null, false);
+  if (!overlaysDrawer()) return;
+  if (drawerList().getBoundingClientRect().height > 0) setDrawer("collapsed", null, false);
 }
 handle.addEventListener("pointerdown", (e) => {
-  if (window.innerWidth > 760) return;
+  if (!overlaysDrawer()) return;
   drag = { startY: e.clientY, startH: drawerList().getBoundingClientRect().height,
            startSheetH: sheet.getBoundingClientRect().height, moved:false };
   handle.setPointerCapture(e.pointerId);
@@ -2518,11 +3045,13 @@ function endDrag(cancelled){
     }
     setDrawer(cur === "collapsed" ? "peek" : cur === "peek" ? "expanded" : "collapsed");
   } else if (wasDrag.moved){
-    // Release stays exactly where dropped (clamped to min/max only).
-    const h = drawerList().getBoundingClientRect().height;
-    if (h <= 2) setDrawer("collapsed", null, false);
+    // Read the requested list height before its bottom padding. A fully shut
+    // drag must enter the named collapsed state and update aria-expanded.
+    const h = parseFloat(drawerList().style.maxHeight) || 0;
+    if (h <= 24) setDrawer("collapsed", null, false);
     else { drawerState = "custom"; handle.setAttribute("aria-expanded","true"); positionPlaybar(); }
   }
+  requestAnimationFrame(placeActivePopup);
   // The tap/drag's synthesized click lands on whatever the resized drawer
   // just revealed under the finger (a card -> fly+popup, or a polygon).
   const eat = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
@@ -2532,50 +3061,92 @@ function endDrag(cancelled){
 handle.addEventListener("pointercancel", () => endDrag(true));
 handle.addEventListener("pointerup", () => endDrag(false));
 handle.addEventListener("keydown", (e) => {
-  if (window.innerWidth > 760) return;
+  if (!overlaysDrawer()) return;
   const h = drawerList().getBoundingClientRect().height;
   if (e.key === "ArrowUp"){ e.preventDefault(); setDrawer("custom", h + 48); }
   else if (e.key === "ArrowDown"){ e.preventDefault(); setDrawer("custom", h - 48); }
   else if (e.key === "Enter" || e.key === " "){ e.preventDefault(); drag = { moved:false }; endDrag(false); }
 });
+function placeAttribution(){
+  const attr = document.querySelector(".leaflet-control-attribution");
+  const corner = document.querySelector(".leaflet-bottom.leaflet-right");
+  const credit = document.getElementById("credit");
+  if (!attr || !corner || !credit) return;
+  (MQ_COMPACT.matches ? credit : corner).appendChild(attr);
+}
 function positionPlaybar(){
   const bar = document.getElementById("playbar");
-  const attr = document.querySelector(".leaflet-bottom.leaflet-right");
-  if (window.innerWidth > 760){ bar.style.bottom = ""; if (attr) attr.style.bottom = ""; return; }
-  if (attr) attr.style.bottom = (sheet.getBoundingClientRect().height +
-    (bar.hidden ? 8 : bar.getBoundingClientRect().height + 20)) + "px";
-  // Sit just above the drawer whatever height it is: never buried under an
-  // expanded sheet, never floating mid-map when collapsed.
-  bar.style.bottom = (sheet.getBoundingClientRect().height + 12) + "px";
-  // Expanded drawer lifts the playbar into the Legend chip, burying
-  // prev/play under it. Hide the chip while they'd overlap.
   const lb = document.getElementById("legend-btn");
-  if (lb && !bar.hidden){
-    const overlap = bar.getBoundingClientRect().top < lb.getBoundingClientRect().bottom + 8;
+  const panel = document.getElementById("legend-panel");
+  const layout = pageLayout();
+  if (layout === "desktop"){
+    bar.style.bottom = "";
+    lb.style.visibility = "";
+    if (getComputedStyle(lb).display !== "none"){
+      const mr = map.getContainer().getBoundingClientRect();
+      const bottomLimit = !bar.hidden ? bar.getBoundingClientRect().top : mr.bottom;
+      panel.style.maxHeight = Math.max(100, bottomLimit - (mr.top + 66) - 10) + "px";
+    } else panel.style.maxHeight = "";
+    positionResetToast();
+    return;
+  }
+  if (layout === "landscape"){
+    bar.style.bottom = "10px";
+    lb.style.visibility = "";
+  } else {
+    const sheetH = sheet.getBoundingClientRect().height;
+    bar.style.bottom = (sheetH + 10) + "px";
+    const overlap = !bar.hidden && bar.getBoundingClientRect().top < lb.getBoundingClientRect().bottom + 8;
     lb.style.visibility = overlap ? "hidden" : "";
-    if (overlap) document.getElementById("legend-panel").classList.remove("open");
-  } else if (lb) lb.style.visibility = "";
-  if (typeof positionResetToast === "function") positionResetToast();
+    if (overlap){
+      panel.classList.remove("open");
+      document.body.classList.remove("legend-open");
+      lb.setAttribute("aria-expanded","false");
+    }
+  }
+  const mr = map.getContainer().getBoundingClientRect();
+  const panelTop = mr.top + (layout === "landscape" ? 62 : 66);
+  const bottomLimit = !bar.hidden ? bar.getBoundingClientRect().top : overlaysDrawer() ? sheet.getBoundingClientRect().top : mr.bottom;
+  panel.style.maxHeight = layout === "mobile" ? Math.min(340, Math.max(0, mr.height - 86)) + "px" :
+    Math.min(340, Math.max(0, bottomLimit - panelTop - 10)) + "px";
+  positionResetToast();
 }
+let lastLayout = pageLayout();
 window.addEventListener("resize", () => {
+  const layout = pageLayout();
+  if (layout !== lastLayout){
+    drag = null;
+    drawerState = "peek";
+    sheet.classList.remove("collapsed","expanded");
+    drawerList().style.maxHeight = ""; drawerList().scrollTop = 0;
+    handle.setAttribute("aria-expanded","true");
+    legendPanel.classList.remove("open");
+    document.body.classList.remove("legend-open");
+    legendBtn.setAttribute("aria-expanded","false");
+    map.closePopup();
+    lastLayout = layout;
+    requestAnimationFrame(() => {
+      map.invalidateSize({ pan:false });
+      if (!checkedPoint && !userCamera) fitToOutages(false, false);
+      else placeActivePopup();
+    });
+  }
   if (drawerState === "custom"){
     const list = drawerList();
     const h = parseFloat(list.style.maxHeight) || 0;
     if (h > drawerMaxH()) list.style.maxHeight = drawerMaxH() + "px";
-  } else if (drawerState === "expanded"){
-    drawerList().style.maxHeight = expandedH() + "px";
-  }
+  } else if (drawerState === "expanded") drawerList().style.maxHeight = expandedH() + "px";
+  placeAttribution();
   positionPlaybar();
 });
 function showToast(msg){
   let t = document.getElementById("toast");
   if (!t){ t = document.createElement("div"); t.id = "toast"; t.setAttribute("role","status"); t.setAttribute("aria-live","polite"); document.body.appendChild(t); }
   t.textContent = msg; t.className = "show";
-  if (window.innerWidth <= 760){
-    const bar = document.getElementById("playbar");
-    const sheetH = document.getElementById("sheet").getBoundingClientRect().height;
-    t.style.bottom = (sheetH + (bar.hidden ? 16 : 24 + bar.getBoundingClientRect().height)) + "px";
-  } else t.style.bottom = "";
+  positionResetToast();
+  const reset = document.getElementById("reset-toast");
+  t.style.bottom = reset.style.bottom;
+  t.style.left = reset.style.left;
   clearTimeout(t._h); t._h = setTimeout(() => t.className = "", 4000);
 }
 let timeline = [], playTimer = null;
@@ -2707,24 +3278,41 @@ function buildTimeline(){
     }
   }
 }
-// Event ticks on the play track: one per timeline stop, coloured by kind,
-// so scrubbing shows where changes cluster before you drag.
+// Time-proportional event density: bin position encodes time, bar height
+// encodes how many changes occurred, and colour shows the dominant kind.
+const TICK_BINS = 26;
 let _ticksSig = "";
 function renderPlayTicks(){
   const box = document.getElementById("play-ticks");
   if (!box) return;
-  const sig = timeline.length + "|" + (timeline[0]?.t || 0) + "|" + (timeline[timeline.length-1]?.t || 0);
+  const sig = timeline.map(ev => ev.t + ":" + ev.kind).join("|");
   if (sig === _ticksSig) return;
   _ticksSig = sig;
   box.innerHTML = "";
   if (timeline.length < 2) return;
+  const t0 = timeline[0].t, t1 = timeline[timeline.length - 1].t;
+  const span = Math.max(1, t1 - t0);
+  const bins = new Array(TICK_BINS).fill(null);
+  for (const ev of timeline){
+    const i = Math.min(TICK_BINS - 1, Math.max(0, Math.floor((ev.t - t0) / span * TICK_BINS)));
+    const bin = bins[i] || (bins[i] = { n:0, kinds:{} });
+    bin.n++; bin.kinds[ev.kind] = (bin.kinds[ev.kind] || 0) + 1;
+  }
+  const max = Math.max(1, ...bins.map(bin => bin ? bin.n : 0));
   const frag = document.createDocumentFragment();
-  timeline.forEach((ev, i) => {
-    const tick = document.createElement("span");
-    tick.className = "play-tick t-" + ev.kind;
-    tick.style.left = (i / (timeline.length - 1) * 100) + "%";
-    frag.appendChild(tick);
-  });
+  for (const bin of bins){
+    const bar = document.createElement("span");
+    bar.className = "tickb";
+    if (bin){
+      let kind = "out", count = -1;
+      for (const key in bin.kinds) if (bin.kinds[key] > count){ count = bin.kinds[key]; kind = key; }
+      bar.style.background = kind === "restored" ? "#4ade80" : kind === "prov-restored" ? "#2dd4bf" :
+        kind === "change" ? "#fbbf24" : "#f87171";
+      bar.style.height = Math.round(2 + bin.n / max * 10) + "px";
+      bar.style.opacity = ".95";
+    } else bar.style.opacity = ".2";
+    frag.appendChild(bar);
+  }
   box.appendChild(frag);
 }
 // State of one case at time t: null before it went out, else its rings with
@@ -2865,7 +3453,7 @@ function renderChrono(){
   for (const [k, w] of want){
     const hit = chronoCache.get(k);
     if (!hit){
-      const layer = w.make(); layer.setStyle(w.style); layer.bindPopup(w.popup);
+      const layer = w.make(); layer.setStyle(w.style); layer.bindPopup(w.popup, POPUP_OPTS);
       layer.addTo(chronoLayer); chronoCache.set(k, { layer, sig: w.sig });
     } else if (hit.sig !== w.sig){
       hit.layer.setStyle(w.style); hit.layer.setPopupContent(w.popup); hit.sig = w.sig;
@@ -2876,6 +3464,7 @@ function enterChrono(){
   if (mode !== "current") return;
   const was = chronoActive;
   chronoActive = true;
+  document.body.classList.add("scrubbing");
   if (was) return; // onScrub's rAF renders once per frame; don't double-render per input event
   load(); // drawer gains restored cards so every event can scroll
   if (map.hasLayer(layer)) map.removeLayer(layer);
@@ -2884,12 +3473,13 @@ function enterChrono(){
   document.getElementById("addr-result").hidden = true; // live verdict is stale at a past playhead
   if (!map.hasLayer(chronoLayer)) chronoLayer.addTo(map);
   ensureHistory(); ensureProvHistory();
-  document.getElementById("s-affected-l").textContent = "affected · live";
+  updateHeaderCounts();
   renderChrono();
 }
 function exitChrono(reload = true){
   const was = chronoActive;
   chronoActive = false;
+  document.body.classList.remove("scrubbing");
   if (was) scheduleSyncUrl(); // back to live: ?t= leaves the URL
   if (was) updateHeaderCounts();
   lastChronoSerial = null;
@@ -2908,7 +3498,9 @@ let lastChronoSerial = null, lastManualListScroll = 0, autoScrollUntil = 0, sele
 function scrollCardIntoList(card){
   const list = document.getElementById("list");
   const lr = list.getBoundingClientRect(), cr = card.getBoundingClientRect();
-  const target = list.scrollTop + (cr.top - lr.top) - Math.max(0, (lr.height - cr.height) / 2);
+  const group = list.querySelector(".group");
+  const topPad = group ? group.getBoundingClientRect().height : 0;
+  const target = list.scrollTop + (cr.top - lr.top) - topPad;
   if (Math.abs(target - list.scrollTop) < 4) return;
   autoScrollUntil = Date.now() + 700;
   list.scrollTo({ top: Math.max(0, target), behavior: _reducedMotion ? "auto" : "smooth" });
@@ -2954,7 +3546,7 @@ function updatePlayLabel(){
   const lbl = document.getElementById("play-label");
   if (!chronoActive){
     lbl.textContent = timeline.length
-      ? playTime(timeline[0].t) + " – now" : "";
+      ? "History · " + playTime(timeline[0].t) + " → now" : "";
   } else if (ev){
     lbl.textContent = playTime(ev.t) +
       (ev.kind === "prov-restored" ? " · SaskPower restored"
@@ -2967,6 +3559,7 @@ function updatePlayLabel(){
     el.classList.toggle("active", chronoActive && !!ev && ((!!ev.c && el.dataset.serial === ev.c.serial) ||
       el.dataset.serial === selectedSerial ||
       (!!el.dataset.region && (el.dataset.region === ev.label || el.dataset.region === selectedRegion)))));
+  updateHeaderCounts();
   followPlayheadCard(ev);
   document.getElementById("play-prev").disabled = i <= 0;
   document.getElementById("play-next").disabled = i >= +range.max;
@@ -3055,10 +3648,19 @@ document.getElementById("play-btn").onclick = (e) => {
   }, 1400);
 };
 function tickUpdated(){
+  const el = document.getElementById("updated");
+  if (chronoActive && timeline.length){
+    const t = timeline[+document.getElementById("play-range").value]?.t;
+    const text = "history · " + playTime(t ?? Date.now());
+    if (el.textContent !== text) el.textContent = text;
+    el.title = "Historical playhead time";
+    return;
+  }
+  el.title = "Time since the city feed was fetched";
   if (!window._fetchedAt) return;
   const s = Math.max(0, Math.round((Date.now()-window._fetchedAt)/1000));
-  const t = s < 60 ? s + "s ago" : Math.floor(s/60) + "m ago";
-  const el = document.getElementById("updated"); if (el.textContent !== t) el.textContent = t;
+  const t = "City " + (s < 60 ? s + "s ago" : Math.floor(s/60) + "m ago");
+  if (el.textContent !== t) el.textContent = t;
 }
 setInterval(() => { if (!document.hidden) tickUpdated(); }, 1000);
 load();
@@ -3104,7 +3706,7 @@ addrInput.addEventListener("input", () => {
         b.setAttribute("aria-selected", "false"); b.tabIndex = -1;
         b.onclick = () => {
           const parts = label.split(",").map(x => x.trim());
-          const short = (/^\d+$/.test(parts[1] || "") ? parts.slice(0, 3) : parts.slice(0, 2)).join(", ");
+          const short = (/^\\d+$/.test(parts[1] || "") ? parts.slice(0, 3) : parts.slice(0, 2)).join(", ");
           addrInput.value = short; addrClear.hidden = false; addrInput.blur();
           checkAddress(short, h);
         };
@@ -3136,8 +3738,7 @@ addrClear.onclick = () => {
   addrInput.value = ""; addrClear.hidden = true; hideSuggest();
   clearChecked(true); addrInput.focus();
 };
-// Paul's rule: the address bar clears only when cleared explicitly (✕ /
-// editing) or when the user navigates the map themselves (pan / zoom).
+// The address clears only on explicit edits or user map navigation.
 // Programmatic camera moves (check centering, card taps, fits, popup
 // autopan) must NOT clear it — they mark programmaticMoveUntil, and
 // dragstart/wheel/pinch/keyboard are user gestures by definition.
@@ -3265,17 +3866,14 @@ document.querySelector("header").addEventListener("touchend", (e) => {
     showToast("↻ Refreshed");
   }
 });
+placeAttribution();
 positionPlaybar();
-setTimeout(() => { map.invalidateSize(); positionPlaybar(); }, 300);
-let _resizeT = null;
-window.addEventListener("resize", () => { clearTimeout(_resizeT); _resizeT = setTimeout(() => map.invalidateSize(), 150); });
 if (window.visualViewport) visualViewport.addEventListener("resize", () => {
-  clearTimeout(_resizeT);
-  _resizeT = setTimeout(() => { map.invalidateSize(); positionPlaybar(); positionResetToast(); }, 100);
+  requestAnimationFrame(() => { positionPlaybar(); positionResetToast(); });
 });
-window.addEventListener("offline", () => showToast("⚠️ You're offline — showing last data"));
+window.addEventListener("offline", () => showToast("You're offline — showing last data"));
 window.addEventListener("online", () => { showToast("Back online — refreshing"); load(); });
-window.addEventListener("orientationchange", () => setTimeout(() => map.invalidateSize(), 300));
+window.addEventListener("orientationchange", () => setTimeout(() => { placeAttribution(); positionPlaybar(); }, 300));
 let autoTick = 0;
 function autoRefresh(){ if (document.hidden) return; load(); if (++autoTick % 5 === 0) loadProvince().catch(()=>{}); }
 let autoTimer = null;

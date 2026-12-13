@@ -12,40 +12,46 @@ single Cloudflare Worker. No build step, no framework.
 
 ## Using the map
 
-- **Current** shows outages happening now across Saskatchewan: solid red
-  Saskatoon areas (flat-filled, overlaps don't double-darken) over a pale
-  dashed SaskPower wash. The header counts live outages, homes without
-  power, and homes affected in the last 6 hours.
-- **Scheduled** shows planned outages from both utilities, soonest first,
-  with start/end times and homes affected where the feed provides them.
-  Planned areas whose end time has passed are dropped even if the feed
-  still lists them.
-- **Timeline**: the play bar at the bottom scrubs through the chronology —
-  areas going out, partially restoring (green pockets), and coming back,
-  SaskPower restorations included. The drawer cards rewind with the
-  playhead. **● Live** is green when live, red when scrubbed back; tap it
-  to return. Scrubbing never moves the camera.
-- **Check your address**: type it (suggestions appear) and hit Check, tap
-  the target icon for your location, or long-press the map to drop a pin.
-  You get one verdict row: outage / planned / no outage, for city and
-  SaskPower areas alike. Navigating the map yourself clears the checked
-  address; the **Report** button only appears while a checked address is
-  present.
+- **City-first & province toggle**: loads framed on Saskatoon Light & Power
+  with a **View province** button (and city cluster pill) to zoom out
+  across all of Saskatchewan. The header keeps the live city feed (`SL&P ·
+  live`, 60s updates) clearly separated from provincial SaskPower counts
+  (`2–3h` regional updates), and turns green when Saskatoon is clear.
+- **Current** shows active outages across Saskatchewan: solid red/purple
+  Saskatoon polygons (flat-filled so overlapping outages don't
+  double-darken) alongside pale dashed SaskPower regional areas. The header
+  tracks live city outages, homes without power, and homes affected in the
+  last 6 hours.
+- **Scheduled** shows planned outages grouped clearly by utility (Saskatoon
+  city work above SaskPower planned areas), sorted soonest first, with
+  expired SaskPower items filtered automatically.
+- **Timeline**: the 26-bin density bar at the bottom scrubs through the
+  chronology — areas going out, partially restoring (green pockets), and
+  coming back, including SaskPower restorations. Both the header counts and
+  drawer cards rewind per frame with explicit past-time indicators. **●
+  Live** turns amber while scrubbed back; tap **Live** to return. Scrubbing
+  never moves the camera.
+- **Check your address**: type an address (keyboard-navigable suggestions
+  appear), tap the locate button, or long-press the map to drop a pin. A
+  persistent verdict card reports utility provenance, affected homes,
+  restoration estimate/cause, nearby unverified community reports, breaker
+  guidance when outside mapped polygons, and tap-to-call actions.
 - **Report**: with a checked address, tap **Report** and pick **Power is
-  OFF here** or **Power is ON here**. Reports draw as true 60-metre circles
-  (a few houses wide, so nobody is pinpointed; they vanish when zoomed
-  out), fade over 6 hours, one per IP per minute, a new report replaces
-  your old one. IPs are hashed with a secret salt, never stored;
-  coordinates are rounded to ~110 m. Reporting here does *not* notify your
-  utility — Saskatoon Light & Power: **306-975-2414**, SaskPower:
-  **310-2220**.
+  OFF here** or **Power is ON here**. Reports draw as dashed 60-metre
+  community rings (clearly marked unverified and excluded from official
+  totals), fade over 6 hours, rate-limited one per IP per minute, with a new
+  report replacing your previous one. IPs are hashed with a secret salt,
+  never stored; coordinates are rounded to ~110 m. Reporting here does
+  *not* notify your utility — Saskatoon Light & Power: **306-975-2414**,
+  SaskPower: **310-2220**.
 - **Feedback**: the chat-bubble icon suggests improvements to the site
   itself. Stored privately, one per IP per hour.
-- The rotating refresh icon shows auto-update is on (every 60 seconds);
-  tap it to pause. Pull down on the header to refresh manually.
-- The drawer drags to any height (tap cycles closed / middle / open);
-  tapping a card centres the row and highlights its area. Camera moves
-  account for the drawer and play bar on mobile.
+- **Responsive across viewports**: bottom sheet drawer on portrait phones
+  (drag to resize/collapse to a 49px handle or tap cards for collision-free
+  popups), side rail on short landscape (`844×390`) and portrait tablets
+  (`768×1024`) with a toggleable Legend chip, and a full-height sidebar on
+  desktop. The rotating refresh icon shows auto-update is on (60s); tap it
+  to pause.
 
 ## How it works
 
