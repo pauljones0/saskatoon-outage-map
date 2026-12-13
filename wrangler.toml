@@ -13,6 +13,14 @@ routes = [
 binding = "REPORTS"
 id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
 
+# Create with: wrangler d1 create saskatoon-outages-archive
+# Apply schema with: wrangler d1 migrations apply saskatoon-outages-archive --remote
+[[d1_databases]]
+binding = "ARCHIVE"
+database_name = "saskatoon-outages-archive"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
 # Minute-by-minute history archiving (optional):
 [triggers]
 crons = ["* * * * *"]

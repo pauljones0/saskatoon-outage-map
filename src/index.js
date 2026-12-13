@@ -301,6 +301,11 @@ async function submitReport(request, env) {
     kept.push({ hash, lat, lng, kind, ts: now });
     await env.REPORTS.put(shard, JSON.stringify(kept.slice(-500)));
   } catch {}
+  if (env.ARCHIVE) {
+    try {
+      await env.ARCHIVE.prepare("INSERT INTO community_reports (ts, lat, lng, kind) VALUES (?, ?, ?, ?)").bind(now, lat, lng, kind).run();
+    } catch {}
+  }
   delete _memo.reports;
   return json({ ok: true });
 }
@@ -340,6 +345,12 @@ async function fetchProvinceOutages(fresh) {
     const alerts = [...(o.Alerts || [])].sort((a,b) => String(b.CreateDate||"").localeCompare(String(a.CreateDate||"")));
     o._latest = alerts[0] ? String(alerts[0].Message || "").trim() : "";
     o._updated = alerts[0] ? alerts[0].CreateDate : "";
+    if (fresh) {
+      o._alerts = [...alerts].reverse().map(a => ({
+        updated: String(a.CreateDate || ""),
+        text: String(a.Message || "").trim(),
+      })).filter(a => a.text || a.updated);
+    }
     const k = o.Region + "|" + o.Planned + "|" + o._latest;
     return !seen.has(k) && seen.add(k);
   }).map(o => ({
@@ -348,6 +359,7 @@ async function fetchProvinceOutages(fresh) {
     restoredBool: spRestored(o._latest),
     latest: o._latest, updated: o._updated,
     polygons: polys[norm(o.Region)] || [],
+    ...(fresh ? { alerts: o._alerts || [] } : {}),
   }));
 }
 async function province() {
@@ -433,6 +445,91 @@ async function archiveProvince(env, now) {
     if (last && !last.present && last.ts < cutoff) delete store.regions[region];
   }
   if (changed) await env.REPORTS.put("prov:history", JSON.stringify(store));
+  if (env && env.ARCHIVE) {
+    try {
+      const db = env.ARCHIVE;
+      const { results: activeRows } = await db.prepare(
+        "SELECT id, region, outage_id, planned, started_at, update_count, last_alert_updated, last_alert_text, geom_hash FROM saskpower_incidents WHERE active = 1"
+      ).all();
+      const activeByRegion = new Map((activeRows || []).map(r => [r.region, r]));
+      const d1Stmts = [];
+      const seenRegions = new Set();
+      const pushGeom = (region, polygons, ts) => {
+        const gh = polyHash("saskpower", polygons);
+        if (!gh) return "";
+        const bb = bboxOf(polygons);
+        d1Stmts.push(
+          db.prepare("INSERT OR IGNORE INTO geometries (geom_hash, source, area_key, min_lat, min_lng, max_lat, max_lng, polygons_json, first_seen) VALUES (?, 'saskpower', ?, ?, ?, ?, ?, ?, ?)")
+            .bind(gh, region, bb?.minLat ?? null, bb?.minLng ?? null, bb?.maxLat ?? null, bb?.maxLng ?? null, JSON.stringify(polygons || []), ts)
+        );
+        return gh;
+      };
+      for (const o of outages) {
+        seenRegions.add(o.region);
+        const cur = activeByRegion.get(o.region);
+        const planned = toPlannedInt(o.planned);
+        const gh = pushGeom(o.region, o.polygons, now);
+        const rawAlerts = Array.isArray(o.alerts) && o.alerts.length
+          ? o.alerts
+          : [{ updated: String(o.updated || ""), text: String(o.latest || "") }];
+        const dedupAl = []; const seenAl = new Set();
+        for (const a of rawAlerts) {
+          const ak = String(a.updated || "") + "\0" + String(a.text || "");
+          if (!seenAl.has(ak)) { seenAl.add(ak); dedupAl.push({ updated: String(a.updated || ""), text: String(a.text || "") }); }
+        }
+        if (!cur) {
+          d1Stmts.push(
+            db.prepare("INSERT OR IGNORE INTO saskpower_incidents (region, outage_id, planned, started_at, update_count, last_alert_updated, last_alert_text, geom_hash, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)")
+              .bind(o.region, String(o.id || ""), planned, now, dedupAl.length, String(o.updated || ""), String(o.latest || ""), gh)
+          );
+          for (let i = 0; i < dedupAl.length; i++) {
+            const al = dedupAl[i];
+            d1Stmts.push(
+              db.prepare("INSERT OR IGNORE INTO saskpower_events (incident_id, outage_id, region, ts, present, planned, restored, alert_updated, alert_text, geom_hash) VALUES ((SELECT id FROM saskpower_incidents WHERE region = ? AND started_at = ?), ?, ?, ?, 1, ?, ?, ?, ?, ?)")
+                .bind(o.region, now, String(o.id || ""), o.region, now, planned, spRestored(al.text) ? 1 : 0, al.updated, al.text, i === dedupAl.length - 1 ? gh : "")
+            );
+          }
+        } else {
+          const newAlerts = dedupAl.filter(a => {
+            if (cur.last_alert_updated && a.updated) {
+              const cmp = a.updated.localeCompare(String(cur.last_alert_updated));
+              if (cmp > 0) return true;
+              if (cmp === 0 && a.text !== cur.last_alert_text) return true;
+              return false;
+            }
+            return a.updated !== cur.last_alert_updated || a.text !== cur.last_alert_text;
+          });
+          const geomChanged = Boolean(gh && gh !== (cur.geom_hash || ""));
+          const plannedChanged = planned !== (cur.planned || 0);
+          const idStr = String(o.id || "");
+          if (newAlerts.length || geomChanged || plannedChanged || (idStr && idStr !== (cur.outage_id || ""))) {
+            const addEvents = newAlerts.length ? newAlerts : [{ updated: String(o.updated || ""), text: String(o.latest || "") }];
+            for (let i = 0; i < addEvents.length; i++) {
+              const al = addEvents[i];
+              d1Stmts.push(
+                db.prepare("INSERT OR IGNORE INTO saskpower_events (incident_id, outage_id, region, ts, present, planned, restored, alert_updated, alert_text, geom_hash) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)")
+                  .bind(cur.id, idStr || String(cur.outage_id || ""), o.region, now, planned, spRestored(al.text) ? 1 : 0, al.updated, al.text, i === addEvents.length - 1 ? gh : "")
+              );
+            }
+            d1Stmts.push(
+              db.prepare("UPDATE saskpower_incidents SET outage_id = CASE WHEN ? != '' THEN ? ELSE outage_id END, planned = ?, update_count = update_count + ?, last_alert_updated = ?, last_alert_text = ?, geom_hash = CASE WHEN ? != '' THEN ? ELSE geom_hash END WHERE id = ?")
+                .bind(idStr, idStr, planned, addEvents.length, String(o.updated || ""), String(o.latest || ""), gh, gh, cur.id)
+            );
+          }
+        }
+      }
+      for (const [region, cur] of activeByRegion.entries()) {
+        if (seenRegions.has(region)) continue;
+        const dur = Math.max(0, Math.round((now - cur.started_at) / 60000));
+        d1Stmts.push(db.prepare("UPDATE saskpower_incidents SET ended_at = ?, duration_min = ?, active = 0 WHERE id = ?").bind(now, dur, cur.id));
+        d1Stmts.push(
+          db.prepare("INSERT OR IGNORE INTO saskpower_events (incident_id, outage_id, region, ts, present, planned, restored, alert_updated, alert_text, geom_hash) VALUES (?, ?, ?, ?, 0, ?, 1, ?, '', '')")
+            .bind(cur.id, String(cur.outage_id || ""), region, now, cur.planned || 0, String(cur.last_alert_updated || ""))
+        );
+      }
+      await d1Batch(db, d1Stmts);
+    } catch {}
+  }
 }
 async function provinceHistory(env) {
   const hit = _memo.provHistory; if (hit && Date.now()-hit.ts < 60000) return new Response(hit.body, { headers: hit.headers });
@@ -545,6 +642,460 @@ function tooMany() {
 }
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json", "X-Content-Type-Options": "nosniff" } });
+}
+function polyHash(source, polygons, types) {
+  if (!Array.isArray(polygons) || !polygons.length || !polygons.some(p => Array.isArray(p) && p.length)) return "";
+  const s = source === "city" ? JSON.stringify({ polygons, types: types || [] }) : JSON.stringify(polygons);
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(36) + "-" + s.length;
+}
+function bboxOf(polygons) {
+  let minLat = Infinity, minLng = Infinity, maxLat = -Infinity, maxLng = -Infinity;
+  for (const ring of polygons || []) {
+    if (!Array.isArray(ring)) continue;
+    for (const pt of ring) {
+      if (!Array.isArray(pt) || pt.length < 2) continue;
+      const lat = +pt[0], lng = +pt[1];
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      if (lat < minLat) minLat = lat; if (lng < minLng) minLng = lng;
+      if (lat > maxLat) maxLat = lat; if (lng > maxLng) maxLng = lng;
+    }
+  }
+  return Number.isFinite(minLat) ? { minLat, minLng, maxLat, maxLng } : null;
+}
+function toPlannedInt(p) {
+  return /^planned$/i.test(String(p)) || p === true || p === 1 || p === "1" ? 1 : 0;
+}
+async function d1Batch(db, stmts) {
+  if (!db || !stmts.length) return;
+  for (let i = 0; i < stmts.length; i += 80) await db.batch(stmts.slice(i, i + 80));
+}
+function calcPctiles(vals) {
+  const s = vals.filter(v => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
+  if (!s.length) return { median: null, p90: null };
+  const mid = s.length >> 1;
+  const median = s.length % 2 ? s[mid] : Math.round((s[mid - 1] + s[mid]) / 2);
+  const p90 = s[Math.min(s.length - 1, Math.ceil(s.length * 0.9) - 1)];
+  return { median, p90 };
+}
+function archiveSinceParam(url) {
+  const raw = (url.searchParams.get("days") || "all").trim().toLowerCase();
+  if (raw === "all") return { days: "all", sinceMs: 0 };
+  const n = Math.min(3650, Math.max(1, parseInt(raw, 10) || 30));
+  return { days: String(n), sinceMs: Date.now() - n * 86400000 };
+}
+async function archiveSummary(env, url) {
+  const { days, sinceMs } = archiveSinceParam(url);
+  const mkey = "arch:sum:" + days;
+  const hit = _memo[mkey];
+  if (hit && Date.now() - hit.ts < 60000) return new Response(hit.body, { headers: hit.headers });
+  if (!env || !env.ARCHIVE) {
+    return json({ available: false, days, totals: {}, topCauses: [], storms: [], fetchedAt: new Date().toISOString() });
+  }
+  const db = env.ARCHIVE;
+  const now = Date.now();
+  const [cityRes, spIncRes, spEvRes, repRes] = await db.batch([
+    db.prepare("SELECT serial, desc, planned, first_seen, out_ts, restored_at, vanished_at, duration_min, peak_cust, cause FROM city_cases WHERE COALESCE(out_ts, first_seen) >= ?").bind(sinceMs),
+    db.prepare("SELECT id, region, planned, started_at, ended_at, duration_min, update_count, active FROM saskpower_incidents WHERE started_at >= ?").bind(sinceMs),
+    db.prepare("SELECT incident_id, ts, alert_updated, alert_text FROM saskpower_events WHERE present = 1 AND ts >= ? ORDER BY incident_id, ts").bind(sinceMs),
+    db.prepare("SELECT COUNT(*) AS n FROM community_reports WHERE ts >= ?").bind(sinceMs),
+  ]);
+  const cities = cityRes.results || [];
+  const spIncs = spIncRes.results || [];
+  const spEvs = spEvRes.results || [];
+  const commCount = (repRes.results && repRes.results[0] ? repRes.results[0].n : 0) || 0;
+
+  let minTs = null, maxTs = null;
+  const touchRange = (a, b) => {
+    if (Number.isFinite(a) && a > 0) minTs = minTs === null ? a : Math.min(minTs, a);
+    if (Number.isFinite(b) && b > 0) maxTs = maxTs === null ? b : Math.max(maxTs, b);
+  };
+  const cityDurs = [];
+  let cityPeak = 0;
+  const causeMap = new Map();
+  const clusterItems = [];
+
+  for (const c of cities) {
+    const start = c.out_ts || c.first_seen;
+    const end = c.restored_at || c.vanished_at || (c.planned ? start : now);
+    touchRange(start, end);
+    if ((c.peak_cust || 0) > cityPeak) cityPeak = c.peak_cust || 0;
+    if (c.duration_min !== null && c.duration_min !== undefined) cityDurs.push(c.duration_min);
+    if (!c.planned) {
+      const cause = (c.cause || "Unknown").trim() || "Unknown";
+      const cm = causeMap.get(cause) || { cause, cases: 0, totalCustomers: 0, durs: [] };
+      cm.cases++;
+      cm.totalCustomers += c.peak_cust || 0;
+      if (c.duration_min !== null && c.duration_min !== undefined) cm.durs.push(c.duration_min);
+      causeMap.set(cause, cm);
+      clusterItems.push({ kind: "city", start, end: Math.max(start, end), peakCust: c.peak_cust || 0, cause });
+    }
+  }
+
+  const spDurs = [];
+  for (const s of spIncs) {
+    const end = s.ended_at || (s.active ? now : s.started_at);
+    touchRange(s.started_at, end);
+    if (s.duration_min !== null && s.duration_min !== undefined) spDurs.push(s.duration_min);
+    if (!s.planned) {
+      clusterItems.push({ kind: "sp", start: s.started_at, end: Math.max(s.started_at, end), region: s.region });
+    }
+  }
+
+  // Avg interval between distinct SaskPower alert/state updates within an incident
+  const updIntervals = [];
+  let lastIncId = null, prevEv = null;
+  for (const ev of spEvs) {
+    if (ev.incident_id !== lastIncId) { lastIncId = ev.incident_id; prevEv = ev; continue; }
+    if ((ev.alert_text !== prevEv.alert_text || ev.alert_updated !== prevEv.alert_updated) && ev.ts > prevEv.ts) {
+      updIntervals.push((ev.ts - prevEv.ts) / 60000);
+      prevEv = ev;
+    }
+  }
+  const spAvgUpdMin = updIntervals.length
+    ? Math.round((updIntervals.reduce((a, b) => a + b, 0) / updIntervals.length) * 10) / 10
+    : null;
+
+  // Cluster unplanned incidents (gap <= 6h, max span 72h) into selectable storm windows
+  clusterItems.sort((a, b) => a.start - b.start);
+  const clusters = [];
+  for (const it of clusterItems) {
+    const cur = clusters[clusters.length - 1];
+    if (cur && it.start <= cur.endTs + 6 * 3600000 && it.start - cur.startTs <= 72 * 3600000) {
+      cur.endTs = Math.max(cur.endTs, it.end);
+      cur.items.push(it);
+    } else {
+      clusters.push({ startTs: it.start, endTs: it.end, items: [it] });
+    }
+  }
+  const fmtStormTitle = (st, en, topCause, totalCity, totalSp) => {
+    const fmt = (t) => {
+      const d = new Date(t - 6 * 3600000);
+      return ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][d.getUTCMonth()] + " " + d.getUTCDate();
+    };
+    const sDate = fmt(st), eDate = fmt(en);
+    const span = sDate === eDate ? sDate : `${sDate}–${eDate.split(" ")[1]}`;
+    const cLabel = topCause && topCause !== "Unknown" ? topCause : (totalCity ? "City/Regional Outages" : "Provincial Outages");
+    return `${span} · ${cLabel} (${totalCity} city, ${totalSp} SK)`;
+  };
+  const storms = clusters.map((cl, idx) => {
+    let cCount = 0, cPeak = 0, cAff = 0, spCount = 0;
+    const spRegs = new Set();
+    const causeCounts = new Map();
+    for (const it of cl.items) {
+      if (it.kind === "city") {
+        cCount++; cPeak = Math.max(cPeak, it.peakCust); cAff += it.peakCust;
+        causeCounts.set(it.cause, (causeCounts.get(it.cause) || 0) + 1);
+      } else {
+        spCount++; if (it.region) spRegs.add(it.region);
+      }
+    }
+    const topCause = [...causeCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || "";
+    const durH = Math.round(((cl.endTs - cl.startTs) / 3600000) * 10) / 10;
+    const severity = (cAff >= 300 || cCount >= 5 || spRegs.size >= 15) ? "major"
+      : (cAff >= 80 || cCount >= 2 || spRegs.size >= 5) ? "moderate" : "minor";
+    return {
+      id: `storm-${cl.startTs}-${idx}`,
+      title: fmtStormTitle(cl.startTs, cl.endTs, topCause, cCount, spCount),
+      startTs: cl.startTs,
+      endTs: cl.endTs,
+      durationHours: durH,
+      cityCases: cCount,
+      cityPeakCustomers: cPeak,
+      cityTotalAffected: cAff,
+      saskPowerIncidents: spCount,
+      saskPowerRegions: spRegs.size,
+      topCause,
+      severity,
+    };
+  }).sort((a, b) => b.startTs - a.startTs).slice(0, 50);
+
+  const cityQ = calcPctiles(cityDurs);
+  const spQ = calcPctiles(spDurs);
+  const topCauses = [...causeMap.values()].map(c => ({
+    cause: c.cause,
+    cases: c.cases,
+    totalCustomers: c.totalCustomers,
+    medianDurationMin: calcPctiles(c.durs).median,
+  })).sort((a, b) => b.cases - a.cases || b.totalCustomers - a.totalCustomers).slice(0, 12);
+
+  const body = JSON.stringify({
+    available: true,
+    days,
+    archiveSince: minTs,
+    archiveUntil: maxTs,
+    totals: {
+      cityCases: cities.length,
+      cityRestoredCases: cityDurs.length,
+      cityPeakCustomers: cityPeak,
+      cityMedianRestoreMin: cityQ.median,
+      cityP90RestoreMin: cityQ.p90,
+      saskPowerIncidents: spIncs.length,
+      saskPowerCompleted: spDurs.length,
+      saskPowerEvents: spEvs.length,
+      saskPowerMedianDurationMin: spQ.median,
+      saskPowerP90DurationMin: spQ.p90,
+      saskPowerAvgUpdateIntervalMin: spAvgUpdMin,
+      communityReports: commCount,
+    },
+    topCauses,
+    storms,
+    fetchedAt: new Date().toISOString(),
+  });
+  const headers = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=30, s-maxage=60, stale-while-revalidate=120" };
+  _memo[mkey] = { ts: Date.now(), body, headers };
+  return new Response(body, { headers });
+}
+
+async function archiveHotspots(env, url) {
+  const { days, sinceMs } = archiveSinceParam(url);
+  const source = (url.searchParams.get("source") || "all").toLowerCase();
+  const mkey = "arch:hot:" + days + ":" + source;
+  const hit = _memo[mkey];
+  if (hit && Date.now() - hit.ts < 60000) return new Response(hit.body, { headers: hit.headers });
+  if (!env || !env.ARCHIVE) {
+    return json({ available: false, days, cityAreas: [], saskPowerRegions: [], geometries: {}, fetchedAt: new Date().toISOString() });
+  }
+  const db = env.ARCHIVE;
+  const wantCity = source === "all" || source === "city";
+  const wantSp = source === "all" || source === "saskpower";
+  const queries = [];
+  if (wantCity) {
+    queries.push(db.prepare("SELECT desc, duration_min, peak_cust, cause, out_ts, first_seen, lat, lng, geom_hash FROM city_cases WHERE COALESCE(out_ts, first_seen) >= ?").bind(sinceMs));
+  }
+  if (wantSp) {
+    queries.push(db.prepare("SELECT id, region, started_at, ended_at, duration_min, update_count, geom_hash FROM saskpower_incidents WHERE started_at >= ?").bind(sinceMs));
+    queries.push(db.prepare("SELECT incident_id, ts, alert_updated, alert_text FROM saskpower_events WHERE present = 1 AND ts >= ? ORDER BY incident_id, ts").bind(sinceMs));
+  }
+  const res = await db.batch(queries);
+  let qi = 0;
+  const cityRows = wantCity ? (res[qi++].results || []) : [];
+  const spRows = wantSp ? (res[qi++].results || []) : [];
+  const spEvRows = wantSp ? (res[qi++].results || []) : [];
+
+  const cityMap = new Map();
+  for (const r of cityRows) {
+    const key = r.desc || "Unknown";
+    const m = cityMap.get(key) || { area: key, outages: 0, totalCustomersAffected: 0, customerHours: 0, durs: [], causes: new Map(), lastOutageTs: 0, lat: null, lng: null, geomHash: "" };
+    m.outages++;
+    m.totalCustomersAffected += r.peak_cust || 0;
+    if (r.duration_min !== null && r.duration_min !== undefined) {
+      m.durs.push(r.duration_min);
+      m.customerHours += ((r.peak_cust || 0) * r.duration_min) / 60;
+    }
+    if (r.cause) m.causes.set(r.cause, (m.causes.get(r.cause) || 0) + 1);
+    const ts = r.out_ts || r.first_seen || 0;
+    if (ts >= m.lastOutageTs) {
+      m.lastOutageTs = ts;
+      if (Number.isFinite(r.lat)) m.lat = r.lat;
+      if (Number.isFinite(r.lng)) m.lng = r.lng;
+      if (r.geom_hash) m.geomHash = r.geom_hash;
+    }
+    cityMap.set(key, m);
+  }
+  const cityAreas = [...cityMap.values()].map(m => {
+    const q = calcPctiles(m.durs);
+    return {
+      area: m.area,
+      outages: m.outages,
+      totalCustomersAffected: m.totalCustomersAffected,
+      customerHours: Math.round(m.customerHours * 10) / 10,
+      medianRestoreMin: q.median,
+      p90RestoreMin: q.p90,
+      topCause: [...m.causes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || "",
+      lastOutageTs: m.lastOutageTs || null,
+      lat: m.lat,
+      lng: m.lng,
+      bbox: null,
+      geomHash: m.geomHash,
+    };
+  }).sort((a, b) => b.outages - a.outages || b.customerHours - a.customerHours || b.totalCustomersAffected - a.totalCustomersAffected).slice(0, 25);
+
+  const incUpdByInc = new Map();
+  let curInc = null, prevEv = null;
+  for (const ev of spEvRows) {
+    if (ev.incident_id !== curInc) { curInc = ev.incident_id; prevEv = ev; continue; }
+    if ((ev.alert_text !== prevEv.alert_text || ev.alert_updated !== prevEv.alert_updated) && ev.ts > prevEv.ts) {
+      const arr = incUpdByInc.get(ev.incident_id) || [];
+      arr.push((ev.ts - prevEv.ts) / 60000);
+      incUpdByInc.set(ev.incident_id, arr);
+      prevEv = ev;
+    }
+  }
+  const spMap = new Map();
+  for (const r of spRows) {
+    const m = spMap.get(r.region) || { region: r.region, incidents: 0, totalMin: 0, durs: [], updates: 0, updIntervals: [], lastIncidentTs: 0, geomHash: "" };
+    m.incidents++;
+    m.updates += r.update_count || 1;
+    if (r.duration_min !== null && r.duration_min !== undefined) {
+      m.durs.push(r.duration_min);
+      m.totalMin += r.duration_min;
+    }
+    const uArr = incUpdByInc.get(r.id);
+    if (uArr) m.updIntervals.push(...uArr);
+    if ((r.started_at || 0) >= m.lastIncidentTs) {
+      m.lastIncidentTs = r.started_at || 0;
+      if (r.geom_hash) m.geomHash = r.geom_hash;
+    }
+    spMap.set(r.region, m);
+  }
+  const saskPowerRegions = [...spMap.values()].map(m => {
+    const q = calcPctiles(m.durs);
+    const avgUpdInt = m.updIntervals.length
+      ? Math.round((m.updIntervals.reduce((a, b) => a + b, 0) / m.updIntervals.length) * 10) / 10
+      : null;
+    return {
+      region: m.region,
+      incidents: m.incidents,
+      totalOutageHours: Math.round((m.totalMin / 60) * 10) / 10,
+      medianDurationMin: q.median,
+      p90DurationMin: q.p90,
+      avgUpdatesPerIncident: Math.round((m.updates / m.incidents) * 10) / 10,
+      avgUpdateIntervalMin: avgUpdInt,
+      lastIncidentTs: m.lastIncidentTs || null,
+      bbox: null,
+      geomHash: m.geomHash,
+    };
+  }).sort((a, b) => b.incidents - a.incidents || b.totalOutageHours - a.totalOutageHours).slice(0, 25);
+
+  const hashes = [...new Set([...cityAreas.map(a => a.geomHash), ...saskPowerRegions.map(r => r.geomHash)].filter(Boolean))];
+  const geometries = {};
+  if (hashes.length) {
+    const ph = hashes.map(() => "?").join(",");
+    const { results: gRows } = await db.prepare(
+      `SELECT geom_hash, source, min_lat, min_lng, max_lat, max_lng, polygons_json FROM geometries WHERE geom_hash IN (${ph})`
+    ).bind(...hashes).all();
+    const gByHash = new Map();
+    for (const g of gRows || []) {
+      let parsed = [];
+      try { parsed = JSON.parse(g.polygons_json); } catch {}
+      const bb = Number.isFinite(g.min_lat) ? [g.min_lat, g.min_lng, g.max_lat, g.max_lng] : null;
+      gByHash.set(g.geom_hash, {
+        bb,
+        geom: g.source === "city"
+          ? { source: "city", polygons: parsed.polygons || [], types: parsed.types || [] }
+          : { source: "saskpower", polygons: Array.isArray(parsed) ? parsed : [] },
+      });
+      geometries[g.geom_hash] = gByHash.get(g.geom_hash).geom;
+    }
+    for (const a of cityAreas) if (a.geomHash && gByHash.has(a.geomHash)) a.bbox = gByHash.get(a.geomHash).bb;
+    for (const r of saskPowerRegions) if (r.geomHash && gByHash.has(r.geomHash)) r.bbox = gByHash.get(r.geomHash).bb;
+  }
+
+  const body = JSON.stringify({ available: true, days, cityAreas, saskPowerRegions, geometries, fetchedAt: new Date().toISOString() });
+  const headers = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=30, s-maxage=60, stale-while-revalidate=120" };
+  _memo[mkey] = { ts: Date.now(), body, headers };
+  return new Response(body, { headers });
+}
+
+async function archiveReplay(env, url) {
+  const now = Date.now();
+  const maxSpan = 14 * 86400000;
+  let from = Number(url.searchParams.get("from"));
+  let to = Number(url.searchParams.get("to"));
+  if (!Number.isFinite(from) || !Number.isFinite(to)) {
+    if (env && env.ARCHIVE) {
+      const mx = await env.ARCHIVE.prepare(
+        "SELECT MAX(t) AS mx FROM (SELECT MAX(updated_at) AS t FROM city_cases UNION ALL SELECT MAX(COALESCE(ended_at, started_at)) AS t FROM saskpower_incidents)"
+      ).first().catch(() => null);
+      to = mx && Number.isFinite(mx.mx) ? mx.mx : now;
+    } else {
+      to = now;
+    }
+    from = to - 86400000;
+  }
+  if (from > to) { const tmp = from; from = to; to = tmp; }
+  if (to - from > maxSpan) to = from + maxSpan;
+  const mkey = "arch:rep:" + Math.floor(from / 60000) + ":" + Math.floor(to / 60000);
+  const hit = _memo[mkey];
+  if (hit && Date.now() - hit.ts < 60000) return new Response(hit.body, { headers: hit.headers });
+  if (!env || !env.ARCHIVE) {
+    return json({ available: false, from, to, cityCases: [], saskPowerIncidents: [], reports: [], geometries: {}, fetchedAt: new Date().toISOString() });
+  }
+  const db = env.ARCHIVE;
+  const [cRes, spRes, repRes] = await db.batch([
+    db.prepare("SELECT serial, desc, planned, first_seen, out_ts, restored_at, vanished_at, duration_min, peak_cust, cause, lat, lng, geom_hash FROM city_cases WHERE COALESCE(out_ts, first_seen) <= ? AND ((last_cust > 0 AND restored_at IS NULL AND vanished_at IS NULL) OR COALESCE(restored_at, vanished_at, updated_at, out_ts, first_seen) >= ?) ORDER BY COALESCE(out_ts, first_seen) LIMIT 400").bind(to, from),
+    db.prepare("SELECT id, region, outage_id, planned, started_at, ended_at, duration_min, update_count, geom_hash, active FROM saskpower_incidents WHERE started_at <= ? AND (active = 1 OR COALESCE(ended_at, started_at) >= ?) ORDER BY started_at LIMIT 400").bind(to, from),
+    db.prepare("SELECT ts, lat, lng, kind FROM community_reports WHERE ts >= ? AND ts <= ? ORDER BY ts LIMIT 1000").bind(from, to),
+  ]);
+  const cRows = cRes.results || [];
+  const spRows = spRes.results || [];
+  const repRows = repRes.results || [];
+
+  const cEvMap = new Map();
+  const geomSet = new Set();
+  for (const c of cRows) if (c.geom_hash) geomSet.add(c.geom_hash);
+  for (const s of spRows) if (s.geom_hash) geomSet.add(s.geom_hash);
+
+  if (cRows.length) {
+    const serials = cRows.map(c => c.serial);
+    for (let i = 0; i < serials.length; i += 80) {
+      const sub = serials.slice(i, i + 80);
+      const ph = sub.map(() => "?").join(",");
+      const { results: evs } = await db.prepare(
+        `SELECT serial, ts, out_time, restore_time, status, init_cust, cur_cust, cause, message, geom_hash FROM city_events WHERE serial IN (${ph}) ORDER BY ts LIMIT 4000`
+      ).bind(...sub).all();
+      for (const e of evs || []) {
+        if (e.geom_hash) geomSet.add(e.geom_hash);
+        const arr = cEvMap.get(e.serial) || [];
+        arr.push({ ts: e.ts, outTime: e.out_time, restoreTime: e.restore_time, status: e.status, initCust: e.init_cust, curCust: e.cur_cust, cause: e.cause, message: e.message, geomHash: e.geom_hash });
+        cEvMap.set(e.serial, arr);
+      }
+    }
+  }
+  const spEvMap = new Map();
+  if (spRows.length) {
+    const ids = spRows.map(s => s.id);
+    for (let i = 0; i < ids.length; i += 80) {
+      const sub = ids.slice(i, i + 80);
+      const ph = sub.map(() => "?").join(",");
+      const { results: evs } = await db.prepare(
+        `SELECT incident_id, ts, present, planned, restored, alert_updated, alert_text, geom_hash FROM saskpower_events WHERE incident_id IN (${ph}) ORDER BY ts LIMIT 4000`
+      ).bind(...sub).all();
+      for (const e of evs || []) {
+        if (e.geom_hash) geomSet.add(e.geom_hash);
+        const arr = spEvMap.get(e.incident_id) || [];
+        arr.push({ ts: e.ts, present: !!e.present, planned: !!e.planned, restored: !!e.restored, updated: e.alert_updated, text: e.alert_text, geomHash: e.geom_hash });
+        spEvMap.set(e.incident_id, arr);
+      }
+    }
+  }
+  const geometries = {};
+  const ghList = [...geomSet];
+  for (let i = 0; i < ghList.length; i += 80) {
+    const sub = ghList.slice(i, i + 80);
+    const ph = sub.map(() => "?").join(",");
+    const { results: gRows } = await db.prepare(`SELECT geom_hash, source, polygons_json FROM geometries WHERE geom_hash IN (${ph})`).bind(...sub).all();
+    for (const g of gRows || []) {
+      let parsed = [];
+      try { parsed = JSON.parse(g.polygons_json); } catch {}
+      geometries[g.geom_hash] = g.source === "city"
+        ? { source: "city", polygons: parsed.polygons || [], types: parsed.types || [] }
+        : { source: "saskpower", polygons: Array.isArray(parsed) ? parsed : [] };
+    }
+  }
+
+  const cityCases = cRows.map(c => ({
+    serial: c.serial, desc: c.desc, planned: !!c.planned,
+    outTs: c.out_ts || c.first_seen, restoredAt: c.restored_at || c.vanished_at || null,
+    durationMin: c.duration_min, peakCust: c.peak_cust, cause: c.cause,
+    lat: c.lat, lng: c.lng, geomHash: c.geom_hash, events: cEvMap.get(c.serial) || [],
+  }));
+  const saskPowerIncidents = spRows.map(s => ({
+    id: s.id, region: s.region, outageId: s.outage_id, planned: !!s.planned,
+    startedAt: s.started_at, endedAt: s.ended_at, durationMin: s.duration_min,
+    updateCount: s.update_count, active: !!s.active, geomHash: s.geom_hash,
+    events: spEvMap.get(s.id) || [],
+  }));
+
+  const body = JSON.stringify({
+    available: true, from, to, cityCases, saskPowerIncidents, reports: repRows, geometries,
+    fetchedAt: new Date().toISOString(),
+  });
+  const headers = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=30, s-maxage=60, stale-while-revalidate=120" };
+  _memo[mkey] = { ts: Date.now(), body, headers };
+  return new Response(body, { headers });
 }
 
 async function submitFeedback(request, env) {
@@ -793,6 +1344,7 @@ export default {
     // merged index write is still coalescing. Puts run in parallel
     // batches, not one awaited round-trip per case.
     const jobs = [];
+    const d1Changed = [];
     let materialAny = false;
     const minute = Math.floor(now / 60000);
     const indexMinute = minute % 15 === 0;
@@ -819,7 +1371,7 @@ export default {
       a.timelineArchived = false;
       if (c.curCust === 0 && !a.restoredAt) a.restoredAt = now;
       if (c.curCust > 0) a.restoredAt = null;
-      if (summaryChanged || material) activeChanged = true;
+      if (summaryChanged || material) { activeChanged = true; d1Changed.push({ c, a }); }
       if (material) materialAny = true;
       if (material || (indexMinute && churnDue && drifted)) { // churn only on 15-min windows, so persisted* lands with the index
         activeChanged = true;
@@ -882,8 +1434,10 @@ export default {
     // approximate restoration (flagged in stats). Restored/vanished cases
     // stay in the recent-index until their 6h window ends, then prune.
     const unseen = Object.entries(active).filter(([serial]) => !seen.has(serial));
+    const d1Vanished = unseen.filter(([, a]) => a.curCust > 0 && !a.vanishedAt)
+      .map(([serial, a]) => ({ serial, initCust: a.initCust || 0, restAt: a.restoredAt || now }));
     const vanishJobs = [];
-    if (unseen.some(([, a]) => a.curCust > 0 && !a.vanishedAt)) materialAny = true;
+    if (d1Vanished.length) materialAny = true;
     for (const [serial, a] of unseen) {
       if (a.timelineArchived && !(a.curCust > 0 && !a.vanishedAt)) continue;
       vanishJobs.push(async () => {
@@ -920,6 +1474,44 @@ export default {
       });
     }
     await runJobs(vanishJobs);
+    if (env && env.ARCHIVE && (d1Changed.length || d1Vanished.length)) {
+      try {
+        const db = env.ARCHIVE;
+        const d1Stmts = [];
+        for (const { c, a } of d1Changed) {
+          const gh = polyHash("city", c.polygons, c.types);
+          if (gh) {
+            const bb = bboxOf(c.polygons);
+            d1Stmts.push(
+              db.prepare("INSERT OR IGNORE INTO geometries (geom_hash, source, area_key, min_lat, min_lng, max_lat, max_lng, polygons_json, first_seen) VALUES (?, 'city', ?, ?, ?, ?, ?, ?, ?)")
+                .bind(gh, c.desc || c.serial, bb?.minLat ?? null, bb?.minLng ?? null, bb?.maxLat ?? null, bb?.maxLng ?? null, JSON.stringify({ polygons: c.polygons || [], types: c.types || [] }), now)
+            );
+          }
+          const planned = toPlannedInt(c.planned) || (c.status === "planned" || c.status === "scheduled" ? 1 : 0);
+          const outTs = parseOutTime(c.outTime) ?? now;
+          const restoredAt = c.curCust === 0 ? (a.restoredAt || now) : null;
+          d1Stmts.push(
+            db.prepare("INSERT OR IGNORE INTO city_events (serial, ts, out_time, restore_time, desc, status, planned, init_cust, cur_cust, cause, message, geom_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+              .bind(c.serial, now, c.outTime || "", c.restoreTime || "", c.desc || "", c.status || "", planned, c.initCust || 0, c.curCust || 0, c.cause || "", c.message || "", gh)
+          );
+          d1Stmts.push(
+            db.prepare("INSERT INTO city_cases (serial, desc, planned, first_seen, out_ts, restored_at, vanished_at, duration_min, peak_cust, last_cust, cause, last_status, lat, lng, geom_hash, updated_at) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(serial) DO UPDATE SET desc = excluded.desc, planned = CASE WHEN excluded.planned > 0 THEN excluded.planned ELSE city_cases.planned END, out_ts = COALESCE(city_cases.out_ts, excluded.out_ts), restored_at = CASE WHEN excluded.last_cust = 0 THEN COALESCE(city_cases.restored_at, excluded.restored_at) ELSE NULL END, vanished_at = NULL, duration_min = CASE WHEN excluded.last_cust > 0 THEN NULL WHEN COALESCE(city_cases.restored_at, excluded.restored_at) IS NOT NULL AND EXISTS (SELECT 1 FROM city_events ce WHERE ce.serial = city_cases.serial AND ce.cur_cust > 0) THEN MAX(0, CAST(ROUND((COALESCE(city_cases.restored_at, excluded.restored_at) - COALESCE(city_cases.out_ts, excluded.out_ts, city_cases.first_seen)) / 60000.0) AS INTEGER)) ELSE city_cases.duration_min END, peak_cust = MAX(city_cases.peak_cust, excluded.peak_cust), last_cust = excluded.last_cust, cause = CASE WHEN excluded.cause != '' THEN excluded.cause ELSE city_cases.cause END, last_status = excluded.last_status, lat = COALESCE(excluded.lat, city_cases.lat), lng = COALESCE(excluded.lng, city_cases.lng), geom_hash = CASE WHEN excluded.geom_hash != '' THEN excluded.geom_hash ELSE city_cases.geom_hash END, updated_at = excluded.updated_at")
+              .bind(c.serial, c.desc || "", planned, now, outTs, restoredAt, c.initCust || 0, c.curCust || 0, c.cause || "", c.status || "", Number.isFinite(c.lat) ? c.lat : null, Number.isFinite(c.lng) ? c.lng : null, gh, now)
+          );
+        }
+        for (const v of d1Vanished) {
+          d1Stmts.push(
+            db.prepare("INSERT OR IGNORE INTO city_events (serial, ts, out_time, restore_time, desc, status, planned, init_cust, cur_cust, cause, message, geom_hash) VALUES (?, ?, '', '', '', 'vanished', 0, ?, 0, '', '', '')")
+              .bind(v.serial, now, v.initCust)
+          );
+          d1Stmts.push(
+            db.prepare("UPDATE city_cases SET vanished_at = COALESCE(vanished_at, ?), restored_at = COALESCE(restored_at, ?), duration_min = CASE WHEN duration_min IS NOT NULL THEN duration_min WHEN EXISTS (SELECT 1 FROM city_events ce WHERE ce.serial = city_cases.serial AND ce.cur_cust > 0) THEN MAX(0, CAST(ROUND((COALESCE(restored_at, ?) - COALESCE(out_ts, first_seen)) / 60000.0) AS INTEGER)) ELSE NULL END, last_cust = 0, last_status = 'vanished', updated_at = ? WHERE serial = ?")
+              .bind(now, v.restAt, v.restAt, now, v.serial)
+          );
+        }
+        await d1Batch(db, d1Stmts);
+      } catch {}
+    }
     for (const [serial, a] of unseen) {
       const rt = a.restoredAt ?? a.vanishedAt;
       if (rt && now - rt < 6 * 3600000)
@@ -973,6 +1565,9 @@ export default {
     }
     if (url.pathname === "/outages/history") return withEtag(request, await history(env, url.searchParams.get("serial") || "", url.searchParams.get("serials"), url.searchParams.get("dropped") === "1"));
     if (url.pathname === "/outages/stats") { if (await rateLimited(request, "stats", 30)) return tooMany(); return withEtag(request, await stats(env)); }
+    if (url.pathname === "/outages/archive/summary") { if (await rateLimited(request, "archive", 60)) return tooMany(); return withEtag(request, await archiveSummary(env, url)); }
+    if (url.pathname === "/outages/archive/hotspots") { if (await rateLimited(request, "archive", 60)) return tooMany(); return withEtag(request, await archiveHotspots(env, url)); }
+    if (url.pathname === "/outages/archive/replay") { if (await rateLimited(request, "archive", 60)) return tooMany(); return withEtag(request, await archiveReplay(env, url)); }
     if (url.pathname === "/outages/leaflet-1.9.4.js" || url.pathname === "/outages/leaflet-1.9.4.css") {
       // Self-hosted Leaflet from static assets (not the Worker bundle):
       // versioned filename, so immutable caching is safe.
