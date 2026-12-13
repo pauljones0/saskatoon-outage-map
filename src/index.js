@@ -1620,17 +1620,50 @@ const PAGE = `<!doctype html>
      One shell for every one of them. Only the drawer's spare height differs.
      =================================================================== */
   @media (max-width:699.98px){
-    #logo-title .ttl-lg{display:inline}
-    #logo-title .ttl-sm{display:none}
+    header.appbar{
+      display:grid;
+      grid-template-columns:auto minmax(0,1fr) auto;
+      grid-template-rows:auto auto;
+      align-items:center;
+      column-gap:4px;
+      padding:2px 0 0;
+    }
+    .idrow{display:contents}
+    #logo-title{
+      grid-column:1;grid-row:1;flex:0 0 auto;
+      width:40px;height:40px;min-height:40px;margin-left:4px;
+      justify-content:center;gap:0;
+    }
+    #logo-title .ttl{display:none}
+    .logo{width:24px;height:24px}
+    .hact{grid-column:3;grid-row:1;margin-right:4px;gap:6px}
     .gh-link{display:none}
+    .stats{
+      grid-column:2;grid-row:1;
+      display:grid;grid-template-columns:auto auto auto;justify-content:center;align-items:center;
+      padding:0;
+    }
+    .stat{padding:0 5px}
+    .stat + .stat::before{top:3px;bottom:2px}
+    .stat b{font-size:15px;line-height:15px}
+    .stat span{font-size:9px;line-height:11px;letter-spacing:.01em}
+    .sources{grid-column:1 / -1;grid-row:2;padding:0 var(--pad) 4px}
     .src .lg,.src .md{display:none}
     .src .sm{display:inline}
     .src .cad{display:inline}
     .src .upd-l{display:none}
     .map-chips{top:10px;left:10px;gap:10px}
     #legend-panel{left:10px;top:60px}
+    body:has(#addr-result:not([hidden])) header.appbar{padding:2px 0}
     body:has(#addr-result:not([hidden])) .stats{display:none}
-    body:has(#addr-result:not([hidden])) .sources{display:flex;padding:1px var(--pad) 3px}
+    body:has(#addr-result:not([hidden])) .sources{
+      grid-column:2;grid-row:1;
+      display:grid;grid-template-columns:auto auto;justify-content:start;align-content:center;
+      gap:2px 8px;padding:0;font-size:9.5px;line-height:12px;
+    }
+    body:has(#addr-result:not([hidden])) .src{white-space:nowrap}
+    body:has(#addr-result:not([hidden])) .src.sp{grid-column:1 / -1;grid-row:2}
+    body:has(#addr-result:not([hidden])) .src.ts{margin-left:0}
     #addr-result{margin-top:6px;padding:6px 10px 7px}
     .vc-top{margin:0 0 1px}
     .vc-big{line-height:18px}
@@ -1640,12 +1673,13 @@ const PAGE = `<!doctype html>
     .vc-note{margin-top:3px;line-height:13px}
     .vc-act{gap:10px;margin-top:6px}
   }
+  @media (max-width:380px){
+    .stat{padding:0 4px}
+    .stat b{font-size:14.5px;line-height:14px}
+    .stat span{font-size:8.5px;line-height:10px;letter-spacing:0}
+  }
   @media (max-width:360px){
     :root{--pad:10px;--gap:10px}
-    #logo-title{font-size:13px}
-    #logo-title .ttl-lg{display:none}
-    #logo-title .ttl-sm{display:inline}
-    .stat b{font-size:14.5px}
     #addr-check{width:68px;font-size:12.5px}
     #playbar{left:10px;right:10px}
     .map-chips{left:10px;top:10px;gap:8px}
@@ -1653,6 +1687,14 @@ const PAGE = `<!doctype html>
     #scope-btn,#legend-btn{padding:0 10px;font-size:12px}
     #play-live{padding:0 9px;font-size:11px}
     .vc-tel{font-size:12px;padding:0 10px}
+  }
+  @media (max-width:340px){
+    header.appbar{column-gap:2px}
+    #logo-title{margin-left:2px}
+    .hact{margin-right:2px}
+    .stat{padding:0 3px}
+    .stat b{font-size:13.5px;line-height:13px}
+    .stat span{font-size:8px;line-height:10px;letter-spacing:-.01em}
   }
 
   /* ===================================================================
@@ -1743,7 +1785,7 @@ const PAGE = `<!doctype html>
   @media (orientation:landscape) and (max-height:520px){
     header.appbar{display:flex;flex-wrap:nowrap;align-items:center;gap:0 10px;padding:0 12px;height:44px}
     .idrow{display:contents}
-    #logo-title{order:1;flex:0 0 auto;font-size:13.5px;min-height:44px}
+    #logo-title{order:1;flex:0 0 auto;width:auto;height:auto;font-size:13.5px;min-height:44px;margin-left:0;justify-content:flex-start;gap:8px}
     #logo-title .ttl-lg{display:none}
     #logo-title .ttl-sm{display:inline}
     .logo{width:20px;height:20px}
@@ -1758,7 +1800,7 @@ const PAGE = `<!doctype html>
     .src .md,.src .cad{display:inline}
     .src .upd-l{display:none}
     .sources .src.ts{margin-left:auto}
-    .hact{order:4;flex:0 0 auto;margin-left:auto;gap:6px}
+    .hact{order:4;flex:0 0 auto;margin-left:auto;margin-right:0;gap:6px}
     .hact > *{width:40px;height:40px}
     .deck{
       display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);
