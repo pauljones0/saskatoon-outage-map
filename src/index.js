@@ -714,22 +714,23 @@ async function archiveSummary(env, url) {
   const cityDurs = [];
   let cityPeak = 0;
   const causeMap = new Map();
-  const clusterItems = [];
+  const cityItems = [];
+  const spItems = [];
 
   for (const c of cities) {
     const start = c.out_ts || c.first_seen;
     const end = c.restored_at || c.vanished_at || (c.planned ? start : now);
     touchRange(start, end);
-    if ((c.peak_cust || 0) > cityPeak) cityPeak = c.peak_cust || 0;
-    if (c.duration_min !== null && c.duration_min !== undefined) cityDurs.push(c.duration_min);
     if (!c.planned) {
+      if ((c.peak_cust || 0) > cityPeak) cityPeak = c.peak_cust || 0;
+      if (c.duration_min !== null && c.duration_min !== undefined) cityDurs.push(c.duration_min);
       const cause = (c.cause || "Unknown").trim() || "Unknown";
       const cm = causeMap.get(cause) || { cause, cases: 0, totalCustomers: 0, durs: [] };
       cm.cases++;
       cm.totalCustomers += c.peak_cust || 0;
       if (c.duration_min !== null && c.duration_min !== undefined) cm.durs.push(c.duration_min);
       causeMap.set(cause, cm);
-      clusterItems.push({ kind: "city", start, end: Math.max(start, end), peakCust: c.peak_cust || 0, cause });
+      cityItems.push({ kind: "city", start, end: Math.max(start, end), peakCust: c.peak_cust || 0, cause, desc: c.desc || "" });
     }
   }
 
@@ -737,9 +738,9 @@ async function archiveSummary(env, url) {
   for (const s of spIncs) {
     const end = s.ended_at || (s.active ? now : s.started_at);
     touchRange(s.started_at, end);
-    if (s.duration_min !== null && s.duration_min !== undefined) spDurs.push(s.duration_min);
     if (!s.planned) {
-      clusterItems.push({ kind: "sp", start: s.started_at, end: Math.max(s.started_at, end), region: s.region });
+      if (s.duration_min !== null && s.duration_min !== undefined) spDurs.push(s.duration_min);
+      spItems.push({ kind: "sp", start: s.started_at, end: Math.max(s.started_at, end), region: s.region });
     }
   }
 
@@ -757,19 +758,48 @@ async function archiveSummary(env, url) {
     ? Math.round((updIntervals.reduce((a, b) => a + b, 0) / updIntervals.length) * 10) / 10
     : null;
 
-  // Cluster unplanned incidents (gap <= 6h, max span 72h) into selectable storm windows
-  clusterItems.sort((a, b) => a.start - b.start);
-  const clusters = [];
-  for (const it of clusterItems) {
-    const cur = clusters[clusters.length - 1];
-    if (cur && it.start <= cur.endTs + 6 * 3600000 && it.start - cur.startTs <= 72 * 3600000) {
+  // Segment city outages on true all-clear boundaries (all-clear gap > 60 min starts a new event)
+  cityItems.sort((a, b) => a.start - b.start);
+  const cityClusters = [];
+  for (const it of cityItems) {
+    const cur = cityClusters[cityClusters.length - 1];
+    if (cur && it.start <= cur.cityEndTs + 60 * 60000 && it.start - cur.cityStartTs <= 72 * 3600000) {
+      cur.cityEndTs = Math.max(cur.cityEndTs, it.end);
       cur.endTs = Math.max(cur.endTs, it.end);
       cur.items.push(it);
     } else {
-      clusters.push({ startTs: it.start, endTs: it.end, items: [it] });
+      cityClusters.push({ cityStartTs: it.start, cityEndTs: it.end, startTs: it.start, endTs: it.end, items: [it] });
     }
   }
-  const fmtStormTitle = (st, en, topCause, totalCity, totalSp) => {
+  // Attach concurrent SaskPower incidents to the best-overlapping city episode without mutating city all-clear bounds
+  const orphanSp = [];
+  for (const sp of spItems) {
+    let best = null, bestOverlap = 0;
+    for (const cl of cityClusters) {
+      const ov = Math.min(cl.cityEndTs + 30 * 60000, sp.end) - Math.max(cl.cityStartTs - 30 * 60000, sp.start);
+      if (ov > bestOverlap) { bestOverlap = ov; best = cl; }
+    }
+    if (best) {
+      best.startTs = Math.min(best.startTs, sp.start);
+      best.endTs = Math.max(best.endTs, sp.end);
+      best.items.push(sp);
+    } else {
+      orphanSp.push(sp);
+    }
+  }
+  orphanSp.sort((a, b) => a.start - b.start);
+  const spClusters = [];
+  for (const sp of orphanSp) {
+    const cur = spClusters[spClusters.length - 1];
+    if (cur && sp.start <= cur.endTs + 60 * 60000 && sp.start - cur.startTs <= 72 * 3600000) {
+      cur.endTs = Math.max(cur.endTs, sp.end);
+      cur.items.push(sp);
+    } else {
+      spClusters.push({ startTs: sp.start, endTs: sp.end, items: [sp] });
+    }
+  }
+  const clusters = [...cityClusters, ...spClusters].sort((a, b) => a.startTs - b.startTs);
+  const fmtStormTitle = (st, en, topCause, totalCity, totalSp, singleRegion) => {
     const fmt = (t) => {
       const d = new Date(t - 6 * 3600000);
       return ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][d.getUTCMonth()] + " " + d.getUTCDate();
@@ -777,6 +807,9 @@ async function archiveSummary(env, url) {
     const sDate = fmt(st), eDate = fmt(en);
     const span = sDate === eDate ? sDate : `${sDate}–${eDate.split(" ")[1]}`;
     const cLabel = topCause && topCause !== "Unknown" ? topCause : (totalCity ? "City/Regional Outages" : "Provincial Outages");
+    if (totalCity === 1 && totalSp === 0) return `${span} · ${cLabel} (1 outage)`;
+    if (totalCity === 0 && totalSp === 1) return `${span} · ${singleRegion || cLabel} (1 SK outage)`;
+    if (totalCity === 1 && totalSp === 1) return `${span} · ${cLabel} (1 city, 1 SK)`;
     return `${span} · ${cLabel} (${totalCity} city, ${totalSp} SK)`;
   };
   const storms = clusters.map((cl, idx) => {
@@ -795,9 +828,12 @@ async function archiveSummary(env, url) {
     const durH = Math.round(((cl.endTs - cl.startTs) / 3600000) * 10) / 10;
     const severity = (cAff >= 300 || cCount >= 5 || spRegs.size >= 15) ? "major"
       : (cAff >= 80 || cCount >= 2 || spRegs.size >= 5) ? "moderate" : "minor";
+    const isSingle = cCount <= 1 && spCount <= 1;
+    const singleRegion = spRegs.size === 1 ? [...spRegs][0] : "";
     return {
       id: `storm-${cl.startTs}-${idx}`,
-      title: fmtStormTitle(cl.startTs, cl.endTs, topCause, cCount, spCount),
+      eventType: isSingle ? "outage" : "storm",
+      title: fmtStormTitle(cl.startTs, cl.endTs, topCause, cCount, spCount, singleRegion),
       startTs: cl.startTs,
       endTs: cl.endTs,
       durationHours: durH,
@@ -838,6 +874,7 @@ async function archiveSummary(env, url) {
       saskPowerP90DurationMin: spQ.p90,
       saskPowerAvgUpdateIntervalMin: spAvgUpdMin,
       communityReports: commCount,
+      segmentedEvents: storms.length,
     },
     topCauses,
     storms,
@@ -862,10 +899,10 @@ async function archiveHotspots(env, url) {
   const wantSp = source === "all" || source === "saskpower";
   const queries = [];
   if (wantCity) {
-    queries.push(db.prepare("SELECT desc, duration_min, peak_cust, cause, out_ts, first_seen, lat, lng, geom_hash FROM city_cases WHERE COALESCE(out_ts, first_seen) >= ?").bind(sinceMs));
+    queries.push(db.prepare("SELECT desc, duration_min, peak_cust, cause, out_ts, first_seen, lat, lng, geom_hash FROM city_cases WHERE planned = 0 AND COALESCE(out_ts, first_seen) >= ?").bind(sinceMs));
   }
   if (wantSp) {
-    queries.push(db.prepare("SELECT id, region, started_at, ended_at, duration_min, update_count, geom_hash FROM saskpower_incidents WHERE started_at >= ?").bind(sinceMs));
+    queries.push(db.prepare("SELECT id, region, started_at, ended_at, duration_min, update_count, geom_hash FROM saskpower_incidents WHERE planned = 0 AND started_at >= ?").bind(sinceMs));
     queries.push(db.prepare("SELECT incident_id, ts, alert_updated, alert_text FROM saskpower_events WHERE present = 1 AND ts >= ? ORDER BY incident_id, ts").bind(sinceMs));
   }
   const res = await db.batch(queries);
@@ -899,8 +936,10 @@ async function archiveHotspots(env, url) {
     return {
       area: m.area,
       outages: m.outages,
+      restoredCount: m.durs.length,
       totalCustomersAffected: m.totalCustomersAffected,
       customerHours: Math.round(m.customerHours * 10) / 10,
+      avgRestoreMin: m.durs.length ? Math.round(m.durs.reduce((a, b) => a + b, 0) / m.durs.length) : null,
       medianRestoreMin: q.median,
       p90RestoreMin: q.p90,
       topCause: [...m.causes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || "",
@@ -910,7 +949,7 @@ async function archiveHotspots(env, url) {
       bbox: null,
       geomHash: m.geomHash,
     };
-  }).sort((a, b) => b.outages - a.outages || b.customerHours - a.customerHours || b.totalCustomersAffected - a.totalCustomersAffected).slice(0, 25);
+  }).sort((a, b) => b.outages - a.outages || b.customerHours - a.customerHours || b.totalCustomersAffected - a.totalCustomersAffected).slice(0, 100);
 
   const incUpdByInc = new Map();
   let curInc = null, prevEv = null;
@@ -948,7 +987,9 @@ async function archiveHotspots(env, url) {
     return {
       region: m.region,
       incidents: m.incidents,
+      completedCount: m.durs.length,
       totalOutageHours: Math.round((m.totalMin / 60) * 10) / 10,
+      avgDurationMin: m.durs.length ? Math.round(m.durs.reduce((a, b) => a + b, 0) / m.durs.length) : null,
       medianDurationMin: q.median,
       p90DurationMin: q.p90,
       avgUpdatesPerIncident: Math.round((m.updates / m.incidents) * 10) / 10,
@@ -957,27 +998,30 @@ async function archiveHotspots(env, url) {
       bbox: null,
       geomHash: m.geomHash,
     };
-  }).sort((a, b) => b.incidents - a.incidents || b.totalOutageHours - a.totalOutageHours).slice(0, 25);
+  }).sort((a, b) => b.incidents - a.incidents || b.totalOutageHours - a.totalOutageHours).slice(0, 100);
 
   const hashes = [...new Set([...cityAreas.map(a => a.geomHash), ...saskPowerRegions.map(r => r.geomHash)].filter(Boolean))];
   const geometries = {};
   if (hashes.length) {
-    const ph = hashes.map(() => "?").join(",");
-    const { results: gRows } = await db.prepare(
-      `SELECT geom_hash, source, min_lat, min_lng, max_lat, max_lng, polygons_json FROM geometries WHERE geom_hash IN (${ph})`
-    ).bind(...hashes).all();
     const gByHash = new Map();
-    for (const g of gRows || []) {
-      let parsed = [];
-      try { parsed = JSON.parse(g.polygons_json); } catch {}
-      const bb = Number.isFinite(g.min_lat) ? [g.min_lat, g.min_lng, g.max_lat, g.max_lng] : null;
-      gByHash.set(g.geom_hash, {
-        bb,
-        geom: g.source === "city"
-          ? { source: "city", polygons: parsed.polygons || [], types: parsed.types || [] }
-          : { source: "saskpower", polygons: Array.isArray(parsed) ? parsed : [] },
-      });
-      geometries[g.geom_hash] = gByHash.get(g.geom_hash).geom;
+    for (let i = 0; i < hashes.length; i += 80) {
+      const sub = hashes.slice(i, i + 80);
+      const ph = sub.map(() => "?").join(",");
+      const { results: gRows } = await db.prepare(
+        `SELECT geom_hash, source, min_lat, min_lng, max_lat, max_lng, polygons_json FROM geometries WHERE geom_hash IN (${ph})`
+      ).bind(...sub).all();
+      for (const g of gRows || []) {
+        let parsed = [];
+        try { parsed = JSON.parse(g.polygons_json); } catch {}
+        const bb = Number.isFinite(g.min_lat) ? [g.min_lat, g.min_lng, g.max_lat, g.max_lng] : null;
+        gByHash.set(g.geom_hash, {
+          bb,
+          geom: g.source === "city"
+            ? { source: "city", polygons: parsed.polygons || [], types: parsed.types || [] }
+            : { source: "saskpower", polygons: Array.isArray(parsed) ? parsed : [] },
+        });
+        geometries[g.geom_hash] = gByHash.get(g.geom_hash).geom;
+      }
     }
     for (const a of cityAreas) if (a.geomHash && gByHash.has(a.geomHash)) a.bbox = gByHash.get(a.geomHash).bb;
     for (const r of saskPowerRegions) if (r.geomHash && gByHash.has(r.geomHash)) r.bbox = gByHash.get(r.geomHash).bb;
@@ -1863,9 +1907,15 @@ const PAGE = `<!doctype html>
   .vc-facts{list-style:none;margin:3px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:1px 14px}
   .vc-facts li{font-size:11.5px;line-height:15px;color:#a6b3c6;min-width:0}
   .vc-facts li b{color:var(--ink);font-weight:600}
-  .vc-note{margin:4px 0 0;font-size:11px;line-height:13.5px;color:var(--dim)}
+  .nw{white-space:nowrap}
+  .vc-note{margin:2px 0 0;font-size:10.5px;line-height:13px;color:var(--dim)}
   .vc-note span{display:block}
-  .vc-act{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:7px}
+  .vc-hist{
+    margin-top:2px;padding-left:7px;border-left:2px solid rgba(245,181,68,.55);
+    font-size:10.5px;line-height:13px;color:#b8c7db;font-variant-numeric:tabular-nums;
+  }
+  .vc-hist b{color:#ffd580;font-weight:700}
+  .vc-act{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:5px}
   .vc-tel{
     flex:1 1 135px;display:inline-flex;align-items:center;justify-content:center;min-height:40px;
     padding:0 12px;border-radius:10px;
@@ -2001,6 +2051,13 @@ const PAGE = `<!doctype html>
     flex:1 1 auto;min-width:0;display:flex;flex-direction:column;justify-content:center;
     gap:2px;padding:0 4px;
   }
+  #play-speed{
+    flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;
+    width:40px;height:40px;min-height:40px;padding:0;margin-left:2px;
+    border:0;border-radius:9px;background:rgba(255,255,255,.06);color:#dfe7f2;
+    font-size:11.5px;font-weight:750;font-variant-numeric:tabular-nums;white-space:nowrap;
+  }
+  #play-speed:hover{background:rgba(255,255,255,.12);color:#fff}
   #play-live{
     flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;gap:5px;
     height:40px;min-height:40px;padding:0 11px;margin-left:2px;
@@ -2014,14 +2071,14 @@ const PAGE = `<!doctype html>
   #play-live.scrubbed{background:rgba(245,181,68,.18);color:#f5b544}
   #play-live.scrubbed .live-dot{display:none}
   #play-live.scrubbed .live-ico{display:inline}
-  .play-track-wrap{position:relative;min-width:0;height:28px;display:flex;align-items:center;overflow:hidden}
+  .play-track-wrap{position:relative;min-width:0;height:28px;display:flex;align-items:center;overflow:visible}
   #play-ticks{
     position:absolute;left:0;right:0;bottom:0;height:7px;display:flex;align-items:flex-end;
     gap:1px;pointer-events:none;opacity:.85;overflow:hidden;max-width:100%;
   }
   .tickb{flex:1 1 0;min-width:0;max-height:7px;border-radius:1px;background:#5d6c82}
   #play-range{
-    position:relative;z-index:2;width:100%;min-width:0;height:22px;margin:0 0 6px;padding:0;
+    position:relative;z-index:2;width:100%;min-width:0;height:40px;margin:-4px 0 -8px;padding:0 0 6px;
     -webkit-appearance:none;appearance:none;background:transparent;cursor:pointer;
   }
   #play-range::-webkit-slider-runnable-track{
@@ -2074,14 +2131,29 @@ const PAGE = `<!doctype html>
     background:transparent;color:var(--dim2);font-weight:700;font-size:12.5px;
     letter-spacing:.005em;white-space:nowrap;
   }
-  .seg button + button{margin-left:16px}
+  .seg button + button{margin-left:14px}
   .seg button:hover{color:var(--ink)}
-  .seg button[aria-pressed="true"]{color:var(--ink)}
-  .seg button[aria-pressed="true"]::after{
+  .seg button[aria-pressed="true"],
+  .seg button[data-archive-toggle][aria-expanded="true"]{color:var(--ink)}
+  .seg button[aria-pressed="true"]::after,
+  .seg button[data-archive-toggle][aria-expanded="true"]::after{
     content:"";position:absolute;left:0;right:0;bottom:4px;height:2px;border-radius:2px;
     background:var(--accent);
   }
   body.scheduled .seg button[aria-pressed="true"]::after{background:var(--plan)}
+  body.archive-open .seg button[data-mode][aria-pressed="true"]{color:var(--dim2)}
+  body.archive-open .seg button[data-mode][aria-pressed="true"]::after{opacity:0}
+  body.replaying .seg button[data-mode][aria-pressed="true"]{color:var(--dim2)}
+  body.replaying .seg button[data-mode][aria-pressed="true"]::after{opacity:0}
+  #archive-toggle svg{display:none;flex:0 0 auto}
+  body.replaying #play-live{display:none!important}
+  body.archive-open #list{display:none!important}
+  body.archive-open #sheet::before{display:none}
+  body.replaying #addr-form,body.replaying #addr-result,body.replaying .menu-wrap{display:none!important}
+  body.replaying .deck{display:block;background:rgba(245,181,68,.11);border-bottom-color:rgba(245,181,68,.38)}
+  body.replaying header.appbar{box-shadow:inset 0 -2px 0 rgba(245,181,68,.55)}
+  body.replaying .src.slp i{background:var(--plan)}
+  body.replaying .src.slp #s-src-state{color:var(--plan)}
   #list{
     max-height:190px;overflow-y:auto;overscroll-behavior:contain;
     -webkit-overflow-scrolling:touch;scrollbar-width:thin;padding-bottom:8px;
@@ -2193,12 +2265,18 @@ const PAGE = `<!doctype html>
     box-shadow:0 16px 40px rgba(0,0,0,.7),inset 0 0 0 1px var(--line2);
   }
   .leaflet-popup-content{
-    margin:9px 14px 10px;width:min(232px,calc(100vw - 132px))!important;
-    max-height:120px;overflow-y:auto;font:12px/1.4 system-ui,sans-serif;
+    margin:9px 14px 10px;width:min(238px,calc(100vw - 132px))!important;
+    max-height:148px;overflow-y:auto;font:12px/1.4 system-ui,sans-serif;
   }
   .leaflet-popup-content b{color:#fff}
   .leaflet-popup-content .pp-area{color:#c7d3e3;font-weight:600}
   .leaflet-popup-content .pp-note{color:#9aa7b9;font-size:11px}
+  .leaflet-popup-content .pp-hist{
+    display:block;margin-top:5px;padding-top:5px;border-top:1px solid rgba(255,255,255,.1);
+    font-size:11px;line-height:1.35;color:#b4c2d4;
+  }
+  .leaflet-popup-content .pp-hist b{color:#ffe0a3;font-weight:650}
+  .leaflet-popup-content .pp-hist-sub{display:block;color:#8a99ad;font-size:10.5px;margin-top:1px}
   .leaflet-popup-tip{background:#101620}
   .leaflet-popup-close-button{
     width:40px!important;height:40px!important;font-size:18px!important;line-height:40px!important;
@@ -2252,7 +2330,7 @@ const PAGE = `<!doctype html>
     .src .upd-l{display:none}
     .map-chips{top:10px;left:10px;gap:10px}
     #legend-panel{left:10px;top:60px}
-    body:has(#addr-result:not([hidden])) header.appbar{padding:2px 0}
+    body:has(#addr-result:not([hidden])) header.appbar{padding:1px 0}
     body:has(#addr-result:not([hidden])) .stats{display:none}
     body:has(#addr-result:not([hidden])) .sources{
       grid-column:2;grid-row:1;
@@ -2262,19 +2340,23 @@ const PAGE = `<!doctype html>
     body:has(#addr-result:not([hidden])) .src{white-space:nowrap}
     body:has(#addr-result:not([hidden])) .src.sp{grid-column:1 / -1;grid-row:2}
     body:has(#addr-result:not([hidden])) .src.ts{margin-left:0}
-    #addr-result{margin-top:6px;padding:6px 10px 7px}
-    .vc-top{margin:0 0 1px}
-    .vc-big{line-height:18px}
+    body:has(#addr-result:not([hidden])) .deck{padding:3px var(--pad) 4px}
+    body:has(#addr-result:not([hidden])) .addr-wrap{height:40px;padding:0}
+    #addr-result{margin-top:4px;padding:4px 10px 5px}
+    .vc-top{margin:0}
+    .vc-big{font-size:14.5px;line-height:16.5px}
     .vc-big .vc-sub{font-size:11px;white-space:nowrap}
-    .vc-facts{gap:1px 10px;margin-top:2px}
-    .vc-facts li{font-size:11px;line-height:14px}
-    .vc-note{margin-top:3px;line-height:13px}
-    .vc-act{gap:10px;margin-top:6px}
+    .vc-facts{gap:1px 10px;margin-top:1px}
+    .vc-facts li{font-size:11px;line-height:13px}
+    .vc-note{margin-top:2px;font-size:10px;line-height:12px}
+    .vc-hist{margin-top:2px;font-size:10px;line-height:12.5px}
+    .vc-act{gap:8px;margin-top:4px}
   }
   @media (max-width:380px){
     .stat{padding:0 4px}
     .stat b{font-size:14.5px;line-height:14px}
     .stat span{font-size:8.5px;line-height:10px;letter-spacing:0}
+    .seg button + button{margin-left:10px}
   }
   @media (max-width:360px){
     :root{--pad:10px;--gap:10px}
@@ -2285,6 +2367,12 @@ const PAGE = `<!doctype html>
     #scope-btn,#legend-btn{padding:0 10px;font-size:12px}
     #play-live{padding:0 9px;font-size:11px}
     .vc-tel{font-size:12px;padding:0 10px}
+    .seg button + button{margin-left:6px}
+  }
+  @media (max-width:359.98px){
+    #archive-toggle{min-width:40px;width:40px;padding:0}
+    #archive-toggle svg{display:block}
+    #archive-toggle .hist-lbl{display:none}
   }
   @media (max-width:340px){
     .stats{padding-left:12px}
@@ -2292,6 +2380,8 @@ const PAGE = `<!doctype html>
     .stat{padding:0 3px}
     .stat b{font-size:13.5px;line-height:13px}
     .stat span{font-size:8px;line-height:10px;letter-spacing:-.01em}
+    .sheetbar{padding:0 8px;gap:6px}
+    #handle::before{font-size:11.5px}
   }
 
   /* ===================================================================
@@ -2347,7 +2437,8 @@ const PAGE = `<!doctype html>
     .sheetbar{height:48px;padding:0 16px;border-bottom-color:var(--line)}
     .seg{align-self:center;height:40px}
     .seg button{height:40px;min-height:40px;padding:0 2px;font-size:12.5px}
-    .seg button[aria-pressed="true"]::after{bottom:2px}
+    .seg button[aria-pressed="true"]::after,
+    .seg button[data-archive-toggle][aria-expanded="true"]::after{bottom:2px}
     #list{flex:1 1 auto;min-height:0;max-height:none!important;padding-bottom:20px}
     .group{position:sticky;top:0;z-index:3;background:#0b0f15;padding:10px 16px 6px}
     .card{padding:10px 16px 11px}
@@ -2374,6 +2465,7 @@ const PAGE = `<!doctype html>
     .src .md{display:none}
     .src .lg{display:inline}
     .src.sp .cad::after{content:none}
+    body.archive-open{--rail:456px}
   }
   /* ===================================================================
      SHORT LANDSCAPE PHONES (844x390): list becomes a side rail; header is one
@@ -2424,6 +2516,7 @@ const PAGE = `<!doctype html>
     }
     #addr-result .vc-note span{display:inline}
     #addr-result .vc-note span + span::before{content:" · "}
+    #addr-result .vc-hist{flex:1 1 100%;margin:0;padding:0;border-left:0;font-size:10px;line-height:13px}
     #addr-result .vc-act{flex:0 0 auto;margin:0;gap:8px}
     #addr-result .vc-tel{flex:0 0 auto;min-height:40px;font-size:11.5px;padding:0 10px}
     #addr-result .vc-act .menu-wrap{flex:0 0 auto}
@@ -2444,8 +2537,9 @@ const PAGE = `<!doctype html>
     .sheetbar{height:44px;padding:0 12px}
     .seg{align-self:center;height:40px}
     .seg button{height:40px;min-height:40px;padding:0 2px;font-size:12px}
-    .seg button[aria-pressed="true"]::after{bottom:3px}
-    .seg button + button{margin-left:12px}
+    .seg button[aria-pressed="true"]::after,
+    .seg button[data-archive-toggle][aria-expanded="true"]::after{bottom:3px}
+    .seg button + button{margin-left:10px}
     #list{flex:1 1 auto;min-height:0;max-height:none!important;padding-bottom:4px}
     .group{padding:7px 12px 4px}
     .card{padding:7px 12px 8px}
@@ -2458,6 +2552,176 @@ const PAGE = `<!doctype html>
     #play-live{height:40px;min-height:40px;font-size:11px;padding:0 9px}
     #reset-toast{bottom:84px}
   }
+
+  /* ---------- replay banner ---------- */
+  .replay-banner{
+    display:flex;align-items:center;gap:10px;min-height:40px;
+  }
+  .rb-main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:1px}
+  .rb-top{display:flex;align-items:center;flex-wrap:wrap;gap:3px 6px;min-width:0}
+  .rb-pill{
+    flex:0 0 auto;display:inline-flex;align-items:center;gap:4px;
+    padding:2px 6px;border-radius:5px;background:rgba(245,181,68,.22);color:#ffd580;
+    font-size:9.5px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;white-space:nowrap;
+  }
+  .rb-pill::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--plan)}
+  .rb-title{
+    font-size:12.5px;line-height:15px;font-weight:700;color:var(--ink);min-width:0;
+  }
+  .rb-meta{
+    font-size:11px;line-height:14px;color:#d6c6a5;font-variant-numeric:tabular-nums;
+  }
+  [data-replay-exit]{
+    flex:0 0 auto;min-height:40px;height:40px;min-width:48px;padding:0 12px;border:0;border-radius:9px;
+    background:rgba(245,181,68,.24);color:#ffe4ab;font-size:12.5px;font-weight:750;
+    display:inline-flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap;
+  }
+  [data-replay-exit]:hover{background:rgba(245,181,68,.36);color:#fff}
+  @media (max-width:430px){
+    .re-long{display:none}
+    [data-replay-exit]{padding:0 11px}
+  }
+
+  /* ---------- archive & vulnerability explorer ---------- */
+  #archive-panel{
+    display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden;
+    background:#0b0f15;
+  }
+  @media (max-width:699.98px){
+    #archive-panel{flex:0 0 auto;height:clamp(268px,49dvh,360px)}
+    .arch-bar{padding:2px var(--pad)!important;gap:6px!important}
+    .arch-body{padding:5px var(--pad) 10px!important;gap:5px!important}
+    .arch-filters{gap:6px!important}
+    .arch-kpis{gap:6px!important}
+    .arch-kpi{padding:5px 8px!important;border-radius:8px!important}
+    .arch-kpi-h{font-size:9.5px!important;margin-bottom:1px!important}
+    .arch-kpi-v{font-size:14px!important;line-height:16px!important}
+    .arch-kpi-s{margin-top:1px!important;font-size:9.5px!important;line-height:11.5px!important}
+    .arch-cov,.arch-trust{font-size:9.5px!important;line-height:12px!important}
+    .arch-list{gap:6px!important}
+    .arch-storm,.arch-hot{padding:7px 10px!important;gap:2px!important}
+    .as-title,.ah-name{font-size:12.5px!important;line-height:16px!important}
+    .as-meta,.ah-meta,.as-cta{font-size:11px!important;line-height:14px!important}
+  }
+  .arch-bar{
+    display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:8px;
+    padding:4px var(--pad);border-bottom:1px solid var(--line);flex:0 0 auto;
+    background:var(--s2);
+  }
+  .arch-tabs{display:flex;align-items:center;gap:4px;min-width:0}
+  .arch-bar-right{display:flex;align-items:center;gap:4px;margin-left:auto;min-width:0}
+  .arch-pills{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
+  .arch-pill{
+    min-height:40px;height:40px;min-width:40px;padding:0 10px;border:0;border-radius:8px;
+    background:var(--s3);color:var(--dim);font-size:11.5px;font-weight:650;white-space:nowrap;
+    box-shadow:inset 0 0 0 1px var(--line);
+  }
+  @media (max-width:355.98px){
+    .arch-pill{min-width:36px;padding:0 8px}
+    [data-archive-tab]{padding:0 9px;min-width:56px}
+  }
+  [data-archive-tab]{
+    min-height:40px;height:40px;min-width:60px;padding:0 10px;border:0;border-radius:8px;
+    background:transparent;color:var(--dim);font-size:12.5px;font-weight:700;white-space:nowrap;
+  }
+  [data-archive-tab]:hover{background:rgba(255,255,255,.05);color:var(--ink)}
+  [data-archive-tab][aria-pressed="true"]{background:rgba(77,148,255,.16);color:#dcecff}
+  .arch-close{
+    flex:0 0 auto;width:40px;height:40px;min-height:40px;padding:0;border:0;border-radius:8px;
+    display:inline-flex;align-items:center;justify-content:center;
+    background:transparent;color:var(--dim);
+  }
+  .arch-close:hover{background:rgba(255,255,255,.06);color:var(--ink)}
+  .arch-close svg{display:block}
+  .arch-body{
+    flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;
+    -webkit-overflow-scrolling:touch;scrollbar-width:thin;
+    padding:10px var(--pad) 14px;display:flex;flex-direction:column;gap:10px;
+  }
+  .arch-body::-webkit-scrollbar{width:5px}
+  .arch-body::-webkit-scrollbar-thumb{background:#2e3a49;border-radius:3px}
+  .arch-filters{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+  .arch-cov{
+    font-size:10.5px;line-height:13.5px;color:#8e9db1;font-variant-numeric:tabular-nums;
+  }
+  .arch-cov b{color:#c9d6e7;font-weight:650}
+  .arch-trust{
+    font-size:10.5px;line-height:13.5px;color:var(--dim2);
+  }
+  .arch-kpi-u{font-size:11px;font-weight:600;color:var(--dim)}
+  .arch-pill:hover{color:var(--ink);background:var(--s4)}
+  .arch-pill[aria-pressed="true"]{
+    background:rgba(77,148,255,.18);color:#dcecff;
+    box-shadow:inset 0 0 0 1px rgba(105,165,255,.4);
+  }
+  .arch-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  @media (max-width:340px){.arch-kpis{grid-template-columns:minmax(0,1fr)}}
+  .arch-kpi{
+    padding:9px 10px;border-radius:10px;background:var(--s2);
+    box-shadow:inset 0 0 0 1px var(--line);min-width:0;
+  }
+  .arch-kpi-h{
+    display:flex;align-items:center;gap:6px;font-size:10px;font-weight:800;
+    letter-spacing:.07em;text-transform:uppercase;color:var(--dim);margin-bottom:4px;
+  }
+  .arch-kpi-h i{width:6px;height:6px;border-radius:50%;flex:0 0 auto}
+  .arch-kpi-v{
+    font-size:16px;line-height:20px;font-weight:750;font-variant-numeric:tabular-nums;color:var(--ink);
+  }
+  .arch-kpi-s{
+    margin-top:2px;font-size:11px;line-height:14px;color:var(--dim);font-variant-numeric:tabular-nums;
+  }
+  .arch-causes{
+    padding:8px 10px;border-radius:10px;background:var(--s2);
+    box-shadow:inset 0 0 0 1px var(--line);display:flex;flex-direction:column;gap:6px;
+  }
+  .arch-sec{
+    font-size:10px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:#7f8da1;
+  }
+  .cause-list{display:flex;flex-direction:column;gap:5px}
+  .cause-row{display:flex;flex-direction:column;gap:2px}
+  .cause-top{
+    display:flex;align-items:baseline;justify-content:space-between;gap:8px;
+    font-size:12px;line-height:15px;font-variant-numeric:tabular-nums;
+  }
+  .cause-top b{color:var(--ink);font-weight:650}
+  .cause-top span{color:var(--dim);font-size:11px}
+  .cause-bar{height:4px;border-radius:2px;background:rgba(255,255,255,.07);overflow:hidden}
+  .cause-fill{height:100%;border-radius:2px;background:var(--blue)}
+  .arch-list{display:flex;flex-direction:column;gap:8px}
+  .arch-storm,.arch-hot{
+    display:flex;flex-direction:column;align-items:stretch;gap:4px;width:100%;min-height:44px;
+    padding:10px 12px;border:0;border-radius:10px;background:var(--s2);color:var(--ink);text-align:left;
+    box-shadow:inset 0 0 0 1px var(--line);
+  }
+  .arch-storm:hover,.arch-hot:hover{background:var(--s3);box-shadow:inset 0 0 0 1px var(--line2)}
+  .arch-hot.active{background:rgba(245,181,68,.12);box-shadow:inset 0 0 0 1px rgba(245,181,68,.45)}
+  .as-top,.ah-top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+  .as-title,.ah-name{font-size:13.5px;line-height:18px;font-weight:700;color:var(--ink);min-width:0}
+  .as-sev{
+    flex:0 0 auto;padding:2px 6px;border-radius:5px;font-size:9.5px;font-weight:800;
+    letter-spacing:.06em;text-transform:uppercase;
+  }
+  .sev-single{background:rgba(58,208,125,.16);color:#7ceaa9}
+  .sev-major{background:rgba(255,107,107,.2);color:#ff9494}
+  .sev-moderate{background:rgba(245,181,68,.2);color:#ffd580}
+  .sev-minor{background:rgba(77,148,255,.18);color:#9cc4ff}
+  .as-meta,.ah-meta{font-size:11.5px;line-height:15px;color:#9aa8bc;font-variant-numeric:tabular-nums}
+  .as-meta b,.ah-meta b{color:var(--ink);font-weight:650}
+  .as-cta{
+    display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px;
+    font-size:11.5px;font-weight:700;color:#8cb8ff;
+  }
+  .ah-rank{
+    flex:0 0 auto;font-size:11px;font-weight:800;color:var(--plan);font-variant-numeric:tabular-nums;
+  }
+  .ah-code{font-size:11px;color:var(--dim2);font-weight:500}
+  .arch-empty{
+    padding:20px 12px;border-radius:10px;background:var(--s2);color:var(--dim);
+    text-align:center;font-size:12.5px;line-height:1.45;
+  }
+  .sw-focus{background:rgba(245,181,68,.3);border:1.5px solid #f5b544}
+  .w-100{width:100%}
 </style>
 </head>
 <body>
@@ -2493,6 +2757,13 @@ const PAGE = `<!doctype html>
       <div id="addr-suggest" hidden role="listbox" aria-label="Address suggestions"></div>
     </div>
   </form>
+  <div id="replay-banner" class="replay-banner" data-replay-banner hidden role="region" aria-label="Historical storm replay">
+    <div class="rb-main">
+      <div class="rb-top"><span class="rb-pill">Replay</span><span class="rb-title" id="rb-title">Historical storm</span></div>
+      <div class="rb-meta" id="rb-meta"></div>
+    </div>
+    <button type="button" id="replay-exit" data-replay-exit aria-label="Exit historical replay and return to live map">Exit<span class="re-long"> replay</span></button>
+  </div>
   <div id="addr-result" hidden role="status" aria-live="polite"></div>
   <div class="menu-wrap">
     <button id="report-btn" type="button" hidden aria-haspopup="menu" aria-expanded="false" aria-label="Report power on or off here"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 21V3.5"/><path d="M6.5 4.6h11v7.4h-11z"/></svg><span class="rlabel">Report</span></button>
@@ -2519,6 +2790,7 @@ const PAGE = `<!doctype html>
       <div class="play-track-wrap"><input id="play-range" type="range" min="0" max="100" value="100" aria-label="Timeline"><div id="play-ticks" aria-hidden="true"></div></div>
       <span id="play-label"></span>
     </div>
+    <button id="play-speed" type="button" hidden aria-label="Playback speed 1x">1×</button>
     <button id="play-live" type="button" aria-label="Live"><span class="live-dot" aria-hidden="true"></span><span class="live-ico" aria-hidden="true">↺</span><span>Live</span></button>
   </div>
   <button id="reset-toast" type="button" hidden>⌖ Back to outages</button>
@@ -2529,8 +2801,28 @@ const PAGE = `<!doctype html>
       <div class="seg" role="group" aria-label="Which outages to show">
         <button data-mode="current" aria-pressed="true" aria-label="Current outages">Now</button>
         <button data-mode="scheduled" aria-pressed="false" aria-label="Scheduled outages">Planned</button>
+        <button type="button" id="archive-toggle" data-archive-toggle aria-expanded="false" aria-controls="archive-panel" aria-label="Historical outages and storm archive" title="History"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg><span class="hist-lbl">History</span></button>
       </div>
     </div>
+    <section id="archive-panel" data-archive-panel hidden aria-label="Historical outages and vulnerability explorer">
+      <div class="arch-bar">
+        <div class="arch-tabs" role="tablist" aria-label="Archive views">
+          <button type="button" role="tab" data-archive-tab="storms" aria-selected="true" aria-pressed="true">Events</button>
+          <button type="button" role="tab" data-archive-tab="hotspots" aria-selected="false" aria-pressed="false">Hotspots</button>
+        </div>
+        <div class="arch-bar-right">
+          <div class="arch-pills" role="group" aria-label="Archive time window">
+            <button type="button" class="arch-pill" data-arch-days="7" aria-pressed="false">7d</button>
+            <button type="button" class="arch-pill" data-arch-days="30" aria-pressed="false">30d</button>
+            <button type="button" class="arch-pill" data-arch-days="all" aria-pressed="true">All</button>
+          </div>
+          <button type="button" id="archive-close" class="arch-close" aria-label="Close archive explorer" title="Close">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="arch-body" id="arch-body"></div>
+    </section>
     <section id="list" aria-label="Outage list"></section>
     <div id="credit"></div>
   </div>
@@ -2765,7 +3057,7 @@ map.on("popupopen", (e) => {
       // screen — the headline stays visible.
       const chrome = Math.max(26, el.getBoundingClientRect().height - content.offsetHeight);
       const want = Math.max(56, Math.round(strip.height - chrome - 8));
-      content.style.maxHeight = Math.min(168, want) + "px";
+      content.style.maxHeight = Math.min(190, want) + "px";
       strip = popupFreeStrip(el);
     }
     const mapR = map.getContainer().getBoundingClientRect();
@@ -2896,7 +3188,14 @@ map.getPane("mePane").style.zIndex = 650;
 map.getPane("mePane").style.pointerEvents = "none";
 
 let layer = L.layerGroup().addTo(map);
+const _svgRenderer = L.svg();
 let chronoLayer = L.layerGroup(), chronoActive = false;
+let hotspotLayer = L.layerGroup();
+let archiveOpen = false, replayActive = false, replaySeq = 0;
+let replayStorm = null, replayData = null, replayTimeline = [];
+const archiveSummaryCache = new Map();
+const archiveHotspotCache = new Map();
+let histAugmentData = null, histAugmentSig = "", histCityByArea = new Map(), histSpByRegion = new Map(), histAugmentAt = 0, histAugmentPromise = null;
 const chronoCache = new Map(); // key -> {layer, sig} reused across scrub frames
 let historyBySerial = null, historyPromise = null;
 let archivedCases = []; // City-dropped cases from KV archive (timeline only)
@@ -3045,6 +3344,12 @@ function enrichAreaNames(cases){
             meta.dataset.areaDone = "1";
             meta.innerHTML = areaPrefix(c) + meta.innerHTML;
           }
+          const sh = shapes.get(c.serial);
+          if (sh && areaCache[areaKey(c)]){
+            const popHtml = cityPopupHtml(c);
+            if (sh.eachLayer) sh.eachLayer(l => l.setPopupContent && l.setPopupContent(popHtml));
+            else if (sh.setPopupContent) sh.setPopupContent(popHtml);
+          }
           if (chronoActive) refreshChronoCards(timeline[+document.getElementById("play-range").value]?.t ?? Date.now());
         }
       } catch {}
@@ -3052,12 +3357,36 @@ function enrichAreaNames(cases){
     }
   })();
 }
+function cityPopupHtml(c){
+  const isSched = c.status === "scheduled" || c.status === "planned";
+  const hist = mode === "current" && !isSched && isOut(c) ? histCityMatch(c) : null;
+  const hHtml = hist ? histCityContext(c, hist, "popup") : "";
+  return "<b>" + headlinePopup(c) + "</b>" + (areaCache[areaKey(c)] ? "<br>" + esc(areaCache[areaKey(c)]) : "") + (isSched
+    ? "<br>Starts " + fmtTime(c.outTime) + " (" + ago(c.outTime) + ")" +
+      "<br>Ends " + fmtTime(c.restoreTime) +
+      "<br><b>" + c.initCust.toLocaleString() + "</b> homes affected"
+    : "<br>Out since " + fmtTime(c.outTime) + " (" + ago(c.outTime) + ")" +
+      (c.initCust > c.curCust ? "<br><b>" + c.curCust.toLocaleString() + "</b> still out of " + c.initCust.toLocaleString() + " affected" : "") +
+      (c.restoreTime ? "<br>Est. restore: " + fmtTime(c.restoreTime) : "<br>No restore estimate yet")) +
+    (c.cause && c.cause.toLowerCase() !== "unknown" ? "<br>Cause: " + esc(c.cause) : "") +
+    (c.message ? "<br>" + esc(c.message) : "") +
+    (hHtml ? '<span class="pp-hist">' + hHtml + "</span>" : "");
+}
+function provPopupHtml(o, planned){
+  const ps = planned ? plannedSummary(o) : null;
+  const hist = !planned && mode === "current" ? histSpMatch(o.region) : null;
+  const hHtml = hist ? histSpContext(hist, "popup") : "";
+  return "<b>" + esc(o.region) + "</b>" + (ps ? " · " + ps.homes + " homes<br>" + ps.meta
+    : "<br>" + esc(fmtNums(o.latest))) +
+    "<br><i>SaskPower, updated " + esc(o.updated) + "</i>" +
+    (hHtml ? '<span class="pp-hist">' + hHtml + "</span>" : "");
+}
 async function loadProvince(fly){
   const seq = ++provinceSeq, modeAtStart = mode;
   let d;
   try { const r = await fetch("/outages/province"); if (!r.ok) throw 0; d = await r.json(); }
   catch { showToast("⚠️ Couldn't load SaskPower areas — try again"); return; }
-  if (seq !== provinceSeq || modeAtStart !== mode) return; // stale mode switch
+  if (seq !== provinceSeq || modeAtStart !== mode || replayActive) return; // stale mode switch or replay
   provinceData = d; provinceLoadedMode = mode; provinceShown = [];
   provinceLayer.clearLayers();
   const bounds = [];
@@ -3071,12 +3400,9 @@ async function loadProvince(fly){
     for (const poly of o.polygons){
     const provPoly = L.polygon(poly, { pane:"provincePane", color: planned ? "#60a5fa" : "#fca5a5", weight: planned ? 2 : 1.5,
       dashArray:"6 4", opacity: planned ? .95 : .8, fillColor: planned ? "#60a5fa" : "#f87171", fillOpacity: planned ? .22 : .13 });
-    provPoly._baseFill = planned ? .22 : .13; provPoly._region = o.region;
+    provPoly._baseFill = planned ? .22 : .13; provPoly._region = o.region; provPoly._outage = o; provPoly._planned = planned;
     provPoly
-      .bindPopup((() => { const ps = planned ? plannedSummary(o) : null;
-        return "<b>" + esc(o.region) + "</b>" + (ps ? " · " + ps.homes + " homes<br>" + ps.meta
-          : "<br>" + esc(fmtNums(o.latest))) +
-          "<br><i>SaskPower, updated " + esc(o.updated) + "</i>"; })(), POPUP_OPTS)
+      .bindPopup(provPopupHtml(o, planned), POPUP_OPTS)
       .addTo(provinceLayer);
     provPoly.on("popupopen", () => {
       document.querySelectorAll(".card").forEach(el => {
@@ -3095,6 +3421,210 @@ async function loadProvince(fly){
   updateHeaderCounts(); appendProvinceCards(); tryFit();
 }
 let _loadInFlight = null, _loadFails = 0;
+function indexHistAugment(d){
+  if (!d || d.available === false) return;
+  histAugmentData = d;
+  const cMap = new Map(), sMap = new Map();
+  for (const h of d.cityAreas || []){
+    const k = String(h.area || "").trim().toLowerCase();
+    const rawAvg = h.avgRestoreMin != null ? h.avgRestoreMin : h.medianRestoreMin;
+    const cnt = h.restoredCount != null ? h.restoredCount : (h.outages || 0);
+    if (k && rawAvg != null && Number.isFinite(+rawAvg) && cnt >= 1){
+      const avgMin = Math.round(+rawAvg);
+      cMap.set(k, {
+        avgMin, mins: avgMin,
+        medMin: h.medianRestoreMin != null ? Math.round(+h.medianRestoreMin) : null,
+        p90Min: h.p90RestoreMin != null ? Math.round(+h.p90RestoreMin) : null,
+        count: cnt, topCause: h.topCause || "", lastTs: h.lastOutageTs || null,
+        lat: h.lat, lng: h.lng,
+      });
+    }
+  }
+  for (const sp of d.saskPowerRegions || []){
+    const k = String(sp.region || "").trim().toLowerCase();
+    const rawAvg = sp.avgDurationMin != null ? sp.avgDurationMin : sp.medianDurationMin;
+    const cnt = sp.completedCount != null ? sp.completedCount : (sp.incidents || 0);
+    if (k && rawAvg != null && Number.isFinite(+rawAvg) && cnt >= 1){
+      const avgMin = Math.round(+rawAvg);
+      sMap.set(k, {
+        avgMin, mins: avgMin,
+        medMin: sp.medianDurationMin != null ? Math.round(+sp.medianDurationMin) : null,
+        p90Min: sp.p90DurationMin != null ? Math.round(+sp.p90DurationMin) : null,
+        count: cnt,
+        updIntMin: sp.avgUpdateIntervalMin != null ? Math.round(+sp.avgUpdateIntervalMin) : null,
+        updPerInc: sp.avgUpdatesPerIncident != null ? sp.avgUpdatesPerIncident : null,
+        lastTs: sp.lastIncidentTs || null,
+      });
+    }
+  }
+  histCityByArea = cMap; histSpByRegion = sMap;
+  histAugmentSig = String(d.fetchedAt || Date.now()) + ":" + cMap.size + ":" + sMap.size;
+}
+function histCityMatch(c){
+  if (!c || !histCityByArea.size) return null;
+  const k = String(c.desc || "").trim().toLowerCase();
+  if (k && histCityByArea.has(k)) return histCityByArea.get(k);
+  // Only fall back to <350m proximity if feeder desc was absent
+  if (!k && Number.isFinite(c.lat) && Number.isFinite(c.lng)){
+    const cos = Math.cos(c.lat * Math.PI / 180);
+    let best = null, bestKm = 0.35;
+    for (const h of histCityByArea.values()){
+      if (!Number.isFinite(h.lat) || !Number.isFinite(h.lng)) continue;
+      const km = Math.hypot((h.lat - c.lat) * 111, (h.lng - c.lng) * 111 * cos);
+      if (km < bestKm){ bestKm = km; best = h; }
+    }
+    return best;
+  }
+  return null;
+}
+function histSpMatch(region){
+  if (!region || !histSpByRegion.size) return null;
+  return histSpByRegion.get(String(region).trim().toLowerCase()) || null;
+}
+function histElapsedMin(c){
+  if (!c || !c.outTime) return null;
+  const outT = parseCityTime(c.outTime).getTime();
+  if (!Number.isFinite(outT)) return null;
+  const m = Math.round((Date.now() - outT) / 60000);
+  return m >= 0 ? m : null;
+}
+function etaLeftMin(c){
+  if (!c || !c.restoreTime) return null;
+  const rt = parseCityTime(c.restoreTime).getTime();
+  if (!Number.isFinite(rt)) return null;
+  const m = Math.round((rt - Date.now()) / 60000);
+  return m >= 5 && m < 2880 ? m : null;
+}
+function histSampleConf(count){
+  return count === 1 ? "1 past · single sample"
+    : count <= 3 ? count + " past · small sample"
+    : count + " past";
+}
+function histCityContext(c, h, surface){
+  const avgTxt = fmtDurMin(h.avgMin);
+  const p90Good = h.p90Min && h.p90Min > h.avgMin + 20 ? fmtDurMin(h.p90Min) : "";
+  const elapsed = histElapsedMin(c);
+  const hasEta = !!c.restoreTime;
+  const pastWord = h.count === 1 ? "1 past" : h.count + " past";
+  if (hasEta){
+    if (surface === "verdict"){
+      return "<b>Past here</b> avg ~" + esc(avgTxt) + " total" +
+        (p90Good ? " · 9 in 10 &le; " + esc(p90Good) : "") +
+        " (" + pastWord + ", not ETA)";
+    }
+    if (surface === "card"){
+      return "Area avg ~<b>" + esc(avgTxt) + "</b> total (" + pastWord + ")";
+    }
+    const subParts = [];
+    if (p90Good) subParts.push("9 in 10 &le; " + esc(p90Good));
+    subParts.push(esc(histSampleConf(h.count)), "not a live ETA");
+    return "<b>Past outages here:</b> avg ~" + esc(avgTxt) + " total" +
+      (h.medMin && Math.abs(h.medMin - h.avgMin) >= 15 ? " (typical " + esc(fmtDurMin(h.medMin)) + ")" : "") +
+      '<span class="pp-hist-sub">' + subParts.join(" · ") + "</span>";
+  }
+  if (elapsed !== null && elapsed < h.avgMin - 10){
+    const rem = Math.max(15, Math.round((h.avgMin - elapsed) / 5) * 5);
+    const remTxt = fmtDurMin(rem);
+    if (surface === "verdict"){
+      return "<b>Past here</b> avg ~" + esc(avgTxt) + " total (~" + esc(remTxt) + " left at past pace · " + pastWord + " · not an ETA)";
+    }
+    if (surface === "card"){
+      return "Area avg ~<b>" + esc(avgTxt) + "</b> total (~" + esc(remTxt) + " left if typical · " + pastWord + ")";
+    }
+    const subParts = [];
+    if (h.medMin) subParts.push("Typical " + esc(fmtDurMin(h.medMin)));
+    if (p90Good) subParts.push("9 in 10 &le; " + esc(p90Good));
+    subParts.push(esc(histSampleConf(h.count)), "not an ETA");
+    return "<b>Past outages here:</b> avg ~" + esc(avgTxt) + " total (~" + esc(remTxt) + " left at past pace)" +
+      '<span class="pp-hist-sub">' + subParts.join(" · ") + "</span>";
+  }
+  if (surface === "verdict"){
+    return "<b>Past here</b> already past ~" + esc(avgTxt) + " avg total" +
+      (p90Good ? " · 9 in 10 &le; " + esc(p90Good) : "") +
+      " (" + pastWord + ")";
+  }
+  if (surface === "card"){
+    return "Past area avg (~<b>" + esc(avgTxt) + "</b> total" +
+      (h.p90Min && elapsed !== null && h.p90Min > elapsed + 15 ? " · 9 in 10 &le; " + esc(fmtDurMin(h.p90Min)) : "") +
+      " · " + pastWord + ")";
+  }
+  const subParts = [];
+  if (p90Good) subParts.push("9 in 10 &le; " + esc(p90Good));
+  subParts.push(esc(histSampleConf(h.count)), "longer than usual");
+  return "<b>Past outages here:</b> already past ~" + esc(avgTxt) + " avg total" +
+    '<span class="pp-hist-sub">' + subParts.join(" · ") + "</span>";
+}
+function histSpContext(h, surface){
+  const avgTxt = fmtDurMin(h.avgMin);
+  const p90Good = h.p90Min && h.p90Min > h.avgMin + 20 ? fmtDurMin(h.p90Min) : "";
+  const pastWord = h.count === 1 ? "1 past" : h.count + " past";
+  if (surface === "verdict"){
+    return "<b>Past in this region</b> avg ~" + esc(avgTxt) + " total" +
+      (p90Good ? " · 9 in 10 &le; " + esc(p90Good) : "") +
+      " (" + pastWord + ", not ETA)";
+  }
+  if (surface === "card"){
+    return "Region avg ~<b>" + esc(avgTxt) + "</b> total (" + pastWord + ")";
+  }
+  const subParts = [];
+  if (p90Good) subParts.push("9 in 10 &le; " + esc(p90Good));
+  subParts.push(esc(histSampleConf(h.count)));
+  if (h.updIntMin) subParts.push("alerts ~" + h.updIntMin + "m");
+  subParts.push("not an ETA");
+  return "<b>Past in this region:</b> avg ~" + esc(avgTxt) + " total" +
+    (h.medMin && Math.abs(h.medMin - h.avgMin) >= 15 ? " (typical " + esc(fmtDurMin(h.medMin)) + ")" : "") +
+    '<span class="pp-hist-sub">' + subParts.join(" · ") + "</span>";
+}
+function refreshHistAugmentViews(){
+  if (replayActive) return;
+  if (mode === "current" && !chronoActive){
+    if (lastCases && lastCases.length){
+      for (const c of lastCases){
+        const sh = shapes.get(c.serial);
+        if (sh && sh.eachLayer){
+          const html = cityPopupHtml(c);
+          sh.eachLayer(l => l.setPopupContent && l.setPopupContent(html));
+        } else if (sh && sh.setPopupContent){
+          sh.setPopupContent(cityPopupHtml(c));
+        }
+      }
+      window._renderSig = "";
+      loadInner().catch(()=>{});
+    }
+    if (provinceData && provinceLoadedMode === mode){
+      provinceLayer.eachLayer(l => {
+        if (l._outage && l.setPopupContent) l.setPopupContent(provPopupHtml(l._outage, !!l._planned));
+      });
+      appendProvinceCards();
+    }
+    if (checkedPoint) showVerdict(checkedPoint.lat, checkedPoint.lng, checkedLabel || null);
+  }
+}
+function ensureHistAugment(force = false){
+  if (!force && histAugmentData && Date.now() - histAugmentAt < 300000) return Promise.resolve(histAugmentData);
+  if (histAugmentPromise) return histAugmentPromise;
+  const cachedAll = !force ? archiveHotspotCache.get("all:all") : null;
+  if (cachedAll && cachedAll.available !== false){
+    histAugmentAt = Date.now();
+    indexHistAugment(cachedAll);
+    return Promise.resolve(histAugmentData);
+  }
+  histAugmentPromise = fetch("/outages/archive/hotspots?days=all")
+    .then(r => r.ok ? r.json() : null)
+    .then(d => {
+      if (d && d.available !== false){
+        histAugmentAt = Date.now();
+        archiveHotspotCache.set("all:all", d);
+        const prevSig = histAugmentSig;
+        indexHistAugment(d);
+        if (histAugmentSig !== prevSig) refreshHistAugmentViews();
+      }
+      return histAugmentData;
+    })
+    .catch(() => null)
+    .finally(() => { histAugmentPromise = null; });
+  return histAugmentPromise;
+}
 async function load(){
   if (_loadInFlight) return _loadInFlight;
   const a = document.getElementById("auto"); if (a) a.classList.add("busy");
@@ -3110,14 +3640,14 @@ async function loadInner(){
   const res = await fetch("/outages/api?mode=" + mode);
   if (!res.ok) throw new Error("api " + res.status);
   const data = await res.json();
-  if (seq !== loadSeq || modeAtStart !== mode) return; // stale mode switch
+  if (seq !== loadSeq || modeAtStart !== mode || replayActive) return; // stale mode switch or replay
   lastCases = data.cases; cityLoadedMode = mode; cityTotals = data.totals;
   updateHeaderCounts();
   const stillOut = data.totals.customersStillOut;
   window._fetchedAt = Date.parse(data.fetchedAt); tickUpdated();
   // Unchanged data (most 60s polls): skip full polygon/card rebuild —
   // the main-thread cost on dumb devices. Header/verdict still refresh.
-  const sig = mode + "|" + chronoActive + "|" + JSON.stringify(data.cases) + "|" +
+  const sig = mode + "|" + chronoActive + "|" + histAugmentSig + "|" + JSON.stringify(data.cases) + "|" +
     (chronoActive ? archivedCases.map(c => c.serial).join(",") : "");
   if (sig === window._renderSig && shapes.size){
     if (checkedPoint && !chronoActive) showVerdict(checkedPoint.lat, checkedPoint.lng, checkedLabel || null);
@@ -3152,7 +3682,7 @@ async function loadInner(){
       buckets.get(key).rings.push(normRing(ring));
     }
     for (const b of buckets.values())
-      L.polygon(b.rings, { renderer: L.svg(), stroke:false, fillColor:b.rc,
+      L.polygon(b.rings, { renderer: _svgRenderer, stroke:false, fillColor:b.rc,
         fillOpacity:b.op, fillRule:"nonzero", interactive:false }).addTo(layer);
   }
   const list = document.getElementById("list");
@@ -3173,15 +3703,7 @@ async function loadInner(){
   for (const c of cases){
     const color = colorOf(c), out = isOut(c);
     const isSched = c.status === "scheduled" || c.status === "planned";
-    const popup = "<b>" + headlinePopup(c) + "</b>" + (areaCache[areaKey(c)] ? "<br>" + esc(areaCache[areaKey(c)]) : "") + (isSched
-      ? "<br>Starts " + fmtTime(c.outTime) + " (" + ago(c.outTime) + ")" +
-        "<br>Ends " + fmtTime(c.restoreTime) +
-        "<br><b>" + c.initCust.toLocaleString() + "</b> homes affected"
-      : "<br>Out since " + fmtTime(c.outTime) + " (" + ago(c.outTime) + ")" +
-        (c.initCust > c.curCust ? "<br><b>" + c.curCust.toLocaleString() + "</b> still out of " + c.initCust.toLocaleString() + " affected" : "") +
-        (c.restoreTime ? "<br>Est. restore: " + fmtTime(c.restoreTime) : "<br>No restore estimate yet")) +
-      (c.cause && c.cause.toLowerCase() !== "unknown" ? "<br>Cause: " + esc(c.cause) : "") +
-      (c.message ? "<br>" + esc(c.message) : "");
+    const popup = cityPopupHtml(c);
     let shape = null;
     const pairs = currentPairs(c);
     if (pairs.length){
@@ -3191,7 +3713,7 @@ async function loadInner(){
         const rc = look.color;
         const rout = look.out;
         L.polygon(ring, unifyLive
-          ? { stroke:false, color: rc, weight:3, fillColor: rc, fillOpacity:0.001, opacity:0.95 }
+          ? { renderer: _svgRenderer, stroke:false, color: rc, weight:3, fillColor: rc, fillOpacity:0.001, opacity:0.95 }
           : { color: rc, weight: rout?2.5:1.5, fillColor: rc,
               fillOpacity: rout?0.32:0.10, opacity: rout?0.95:0.55 }).addTo(shape);
       });
@@ -3238,6 +3760,8 @@ async function loadInner(){
       // Restored = the ones that came back, never the ones still dark.
       if (c.initCust > c.curCust)
         bits.push((c.initCust - c.curCust).toLocaleString() + " of " + c.initCust.toLocaleString() + " restored");
+      const hCity = mode === "current" && !chronoActive ? histCityMatch(c) : null;
+      if (hCity) bits.push(histCityContext(c, hCity, "card"));
     } else {
       bits.push("Was out from <b>" + fmtTime(c.outTime) + "</b>");
       if (c.restoreTime) bits.push("back <b>" + fmtTime(c.restoreTime) + "</b> · " +
@@ -3289,7 +3813,7 @@ async function loadInner(){
   // the timeline gains dropped cases without waiting for re-entry.
   if (mode === "current" && (!historyBySerial ||
       historyBySerial._ids !== (lastCases||[]).map(c => c.serial).sort().join(","))) ensureHistory();
-  if (checkedPoint && !chronoActive) showVerdict(checkedPoint.lat, checkedPoint.lng, checkedLabel || null);
+  if (checkedPoint && !chronoActive && !replayActive) showVerdict(checkedPoint.lat, checkedPoint.lng, checkedLabel || null);
 }
 // Totals as they stood at the playhead, from the same archive the polygons
 // and drawer cards rewind with. A scrubbed header that kept printing live
@@ -3311,11 +3835,12 @@ function chronoTotals(t){
   return { out, homes, affected, prov };
 }
 function updateHeaderCounts(){
-  if (!cityTotals) return;
-  const sched = mode === "scheduled";
+  if (!cityTotals && !replayActive) return;
+  const sched = !replayActive && mode === "scheduled";
   const prov = provinceLoadedMode === mode ? provinceShown.length : 0;
-  const ev = chronoActive ? timeline[+document.getElementById("play-range").value] : null;
-  const then = ev ? chronoTotals(ev.t) : null;
+  const rEv = replayActive ? replayTimeline[+document.getElementById("play-range").value] : null;
+  const ev = !replayActive && chronoActive ? timeline[+document.getElementById("play-range").value] : null;
+  const then = rEv ? replayTotalsAt(rEv.t) : (ev ? chronoTotals(ev.t) : null);
   const outEl = document.getElementById("s-outages");
   const stillEl = document.getElementById("s-still");
   const affEl = document.getElementById("s-affected");
@@ -3361,7 +3886,7 @@ function updateHeaderCounts(){
   // Live/history badge follows the playhead in lockstep with the numbers.
   const state = document.getElementById("s-src-state");
   if (state && state.closest(".src")){
-    const word = then ? "history" : sched ? "planned" : "live";
+    const word = replayActive ? "replay" : then ? "history" : sched ? "planned" : "live";
     if (state.textContent !== word) state.textContent = word;
     state.closest(".src").classList.toggle("hist", !!then);
   }
@@ -3385,8 +3910,8 @@ function updateGlance(){
   const provN = provinceLoadedMode === mode ? provinceShown.length : 0;
   const provReady = provinceLoadedMode === mode && cityLoadedMode === mode;
   let head = "", sub = "";
-  if (chronoActive){
-    head = ""; // the playbar already owns the "you are looking at the past" statement
+  if (chronoActive || replayActive){
+    head = ""; // the playbar / replay banner already owns the historical statement
   } else if (sched){
     if (cityN + provN === 0 && provReady){ head = "Nothing scheduled"; sub = "No planned city or SaskPower work is listed right now."; }
   } else if (provReady){
@@ -3405,6 +3930,7 @@ let scope = "auto";
 // Current, planned windows in Scheduled. Scheduled used to fall straight
 // through to a province-wide frame while a dozen city cards sat in the list.
 function cityScopeCount(){
+  if (replayActive && replayData) return (replayData.cityCases || []).length;
   const cs = lastCases || [];
   if (mode === "scheduled")
     return cs.filter(c => c.status === "scheduled" || c.status === "planned").length;
@@ -3420,7 +3946,10 @@ function updateScopeBtn(){
   if (!btn) return;
   const label = btn.querySelector("span") || btn;
   let provN = provinceShown.length;
-  if (chronoActive){
+  if (replayActive){
+    const ev = replayTimeline[+document.getElementById("play-range").value];
+    if (ev) provN = replayTotalsAt(ev.t).prov;
+  } else if (chronoActive){
     const ev = timeline[+document.getElementById("play-range").value];
     if (ev) provN = chronoTotals(ev.t).prov;
   }
@@ -3578,12 +4107,14 @@ function appendProvinceCards(){
     card.className = "card province-card"; card.style.borderLeftColor = isPlanned ? "#60a5fa" : "#f87171"; card.dataset.region = o.region;
     card.tabIndex = 0; card.setAttribute("role","button");
     const ps = isPlanned ? plannedSummary(o) : null;
+    const hSp = !isPlanned && mode === "current" && !chronoActive ? histSpMatch(o.region) : null;
     card.dataset.start = (ps && ps.startTs) || "";
     card.innerHTML = '<h2><span class="dot ' + (isPlanned ? "c-60a5fa" : "c-f87171") + '"></span>' +
       (isPlanned ? "Planned · " : "SaskPower outage · ") + esc(o.region) +
       (ps ? " · " + ps.homes + " homes" : "") + "</h2>" +
       '<div class="meta">' + (ps ? ps.meta + "<br>" : (fmtNums(o.latest) ? esc(fmtNums(o.latest)) + "<br>" : "")) +
-      "<i>SaskPower, updated " + esc(o.updated) + "</i></div>";
+      "<i>SaskPower, updated " + esc(o.updated) + "</i>" +
+      (hSp ? " · " + histSpContext(hSp, "card") : "") + "</div>";
     card.onclick = () => {
       shrinkDrawerForCentering();
       selectedSerial = null; selectedRegion = o.region;
@@ -3627,6 +4158,24 @@ function tryFit(){
   fitToOutages(true, includeMe);
 }
 function boundsForScope(kind){
+  if (replayActive && replayData){
+    const out = [];
+    const geoms = replayData.geometries || {};
+    if (kind !== "province"){
+      for (const c of replayData.cityCases || []){
+        const g = geoms[c.geomHash];
+        if (g && g.polygons && g.polygons.length) out.push(L.latLngBounds(g.polygons.flat()));
+        else if (Number.isFinite(c.lat) && Number.isFinite(c.lng)) out.push(L.latLngBounds([[c.lat - 0.004, c.lng - 0.006], [c.lat + 0.004, c.lng + 0.006]]));
+      }
+    }
+    if (kind !== "city"){
+      for (const s of replayData.saskPowerIncidents || []){
+        const g = geoms[s.geomHash];
+        if (g && g.polygons && g.polygons.length) out.push(L.latLngBounds(g.polygons.flat()));
+      }
+    }
+    return out;
+  }
   const out = [];
   if (kind !== "province")
     for (const sh of shapes.values()) if (sh.getBounds) out.push(sh.getBounds());
@@ -3726,12 +4275,22 @@ document.getElementById("scope-btn").onclick = () => {
   scope = scopeTarget() === "city" ? "province" : "city";
   fitScope(scope);
   updateScopeBtn();
-  if (scope === "province") showToast("Province-wide · SaskPower areas update every 2–3 h");
-  else showToast("Saskatoon · minute-level city outages");
+  if (replayActive){
+    if (scope === "province") showToast("Replay · showing SaskPower regions across Saskatchewan");
+    else showToast("Replay · focused on Saskatoon");
+  } else {
+    if (scope === "province") showToast("Province-wide · SaskPower areas update every 2–3 h");
+    else showToast("Saskatoon · minute-level city outages");
+  }
 };
 
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   pendingShareT = null;
+  replaySeq++;
+  if (archiveOpen) setArchiveOpen(false);
+  if (replayActive) exitReplay(false);
+  hotspotLayer.clearLayers();
+  if (map.hasLayer(hotspotLayer)) map.removeLayer(hotspotLayer);
   mode = b.dataset.mode; fittedOnce = false; // refit per switch: returning to Current must not keep Scheduled province framing
   document.body.classList.toggle("scheduled", mode === "scheduled");
   setDrawer(restDrawerState(), null, false);
@@ -3790,7 +4349,7 @@ let reportLayer = L.layerGroup();
 // The Report button follows the same rule, or a report filed from
 // Scheduled would thank the user for a dot they cannot see.
 function syncReportVisibility(){
-  const show = mode === "current" && !chronoActive;
+  const show = mode === "current" && !chronoActive && !replayActive;
   if (show && !map.hasLayer(reportLayer)) reportLayer.addTo(map);
   if (!show && map.hasLayer(reportLayer)) map.removeLayer(reportLayer);
   const btn = document.getElementById("report-btn");
@@ -3951,6 +4510,8 @@ async function showVerdict(lat, lng, label){
     const crew = c.message ? esc(c.message) : "Crew status has not been published yet.";
     const neighbours = outReps ? outReps + (outReps === 1 ? " neighbour" : " neighbours") +
       " nearby · unverified; not in official totals." : "No neighbours reported nearby · official totals unchanged.";
+    const hCity = histCityMatch(c);
+    const eLeft = etaLeftMin(c);
     setVerdict("out",
       '<div class="vc-top"><span class="vdot" aria-hidden="true"></span><span class="vc-kind">Power is out</span>' +
         (hood ? '<span class="vc-util">' + esc(hood) + "</span>" : "") +
@@ -3961,13 +4522,16 @@ async function showVerdict(lat, lng, label){
       '<ul class="vc-facts">' +
         "<li><b>Since</b> " + fmtTimeSmart(c.outTime) + (dur ? " · " + dur : "") + "</li>" +
         "<li><b>ETA</b> " +
-          (c.restoreTime ? fmtTimeSmart(c.restoreTime) : "not given · crews investigating") + "</li>" +
+          (c.restoreTime ? fmtTimeSmart(c.restoreTime) + (eLeft ? ' <span class="vc-sub">(~' + esc(fmtDurMin(eLeft)) + " left)</span>" : "")
+            : "not given · crews investigating") + "</li>" +
       "</ul>" +
+      (hCity ? '<div class="vc-hist">' + histCityContext(c, hCity, "verdict") + "</div>" : "") +
       '<p class="vc-note"><span>' + (cause ? cause + " · " : "") + crew + "</span><span>" + neighbours + "</span></p>" +
       '<div class="vc-act">' +
         callLink("3069752414", "Downed line? 306-975-2414") + "</div>");
   } else if (spIn.length){
     const o = spIn[0];
+    const hSp = histSpMatch(o.region);
     setVerdict("out",
       '<div class="vc-top"><span class="vdot" aria-hidden="true"></span><span class="vc-kind">SaskPower area</span>' +
         '<span class="vc-util">regional · 2–3 h</span></div>' +
@@ -3976,6 +4540,7 @@ async function showVerdict(lat, lng, label){
         "<li><b>Updated</b> " + esc(o.updated) + "</li>" +
         "<li><b>Detail</b> " + esc(fmtNums(o.latest)) + "</li>" +
       "</ul>" +
+      (hSp ? '<div class="vc-hist">' + histSpContext(hSp, "verdict") + "</div>" : "") +
       '<p class="vc-note">SaskPower reports regional areas, not street-level shapes or customer counts.</p>' +
       '<div class="vc-act">' + callLink("3102220", "Call SaskPower · 310-2220") + "</div>");
   } else {
@@ -4161,6 +4726,7 @@ function panForDrawerDelta(oldSheetH, newSheetH){
   map.panBy([0, delta / 2], { animate:false });
 }
 function setDrawer(state, px, pan = true){
+  if (archiveOpen) return;
   const oldH = sheet.getBoundingClientRect().height;
   const list = drawerList();
   // Wide layout: the list is a full-height rail, never a draggable sheet.
@@ -4204,13 +4770,23 @@ function shrinkDrawerForCentering(){
 // What the collapsed handle says, so a 59px drawer still answers "what is in
 // here": the selected outage if one is active, else what the list holds.
 function sheetSummary(){
+  if (archiveOpen){
+    const sum = archiveSummaryCache.get(archiveDays);
+    const n = sum && sum.storms ? sum.storms.length : 0;
+    return n ? "History · " + n + (n === 1 ? " event" : " events") : "History";
+  }
+  if (replayActive){
+    const ev = replayTimeline[+document.getElementById("play-range").value];
+    const totals = ev ? replayTotalsAt(ev.t) : null;
+    if (totals) return totals.out + " out then · " + totals.homes.toLocaleString() + " homes · " + totals.prov + " SK";
+  }
   const cards = [...document.querySelectorAll("#list .card")];
   const n = cards.length;
   if (!n) return mode === "scheduled" ? "Nothing planned" : "No outages reported";
   if (chronoActive){
     const ev = timeline[+document.getElementById("play-range").value];
     const totals = ev ? chronoTotals(ev.t) : null;
-    if (totals) return totals.out + " out then · " + totals.homes.toLocaleString() + " homes then · " + totals.prov + " SK";
+    if (totals) return totals.out + " out then · " + totals.homes.toLocaleString() + " homes · " + totals.prov + " SK";
   }
   if (mode === "scheduled") return n + (n === 1 ? " planned outage" : " planned outages");
   const cityN = cards.filter(c => !c.classList.contains("province-card")).length;
@@ -4252,7 +4828,7 @@ if (window.MutationObserver){
     { childList: true, subtree: true, characterData: true });
 }
 handle.addEventListener("pointerdown", (e) => {
-  if (!isCompact()) return;
+  if (!isCompact() || archiveOpen) return;
   drag = { startY: e.clientY, startH: drawerList().getBoundingClientRect().height,
            startSheetH: sheet.getBoundingClientRect().height, moved:false };
   handle.setPointerCapture(e.pointerId);
@@ -4305,7 +4881,7 @@ function endDrag(cancelled){
 handle.addEventListener("pointercancel", () => endDrag(true));
 handle.addEventListener("pointerup", () => endDrag(false));
 handle.addEventListener("keydown", (e) => {
-  if (!isCompact()) return;
+  if (!isCompact() || archiveOpen) return;
   const h = drawerList().getBoundingClientRect().height;
   if (e.key === "ArrowUp"){ e.preventDefault(); setDrawer("custom", h + 48); }
   else if (e.key === "ArrowDown"){ e.preventDefault(); setDrawer("custom", h - 48); }
@@ -4326,6 +4902,7 @@ function placeAttribution(){
 }
 function positionPlaybar(){
   const bar = document.getElementById("playbar");
+  if (isCompact() && archiveOpen){ bar.hidden = true; return; }
   if (!isCompact()){ bar.style.bottom = ""; return; }
   const sheetH = sheet.getBoundingClientRect().height;
   // Ride just above the drawer whatever height it is: never buried under an
@@ -4383,6 +4960,10 @@ function showToast(msg){
   // with the class, so nothing invisible steals map height or a tap target.
   t._h = setTimeout(() => { t.className = ""; t.hidden = true; }, 4000);
 }
+function hideToast(){
+  const t = document.getElementById("toast");
+  if (t){ clearTimeout(t._h); t.className = ""; t.hidden = true; }
+}
 let timeline = [], playTimer = null;
 const PLAY_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8.5 5.5v13l10.5-6.5z"/></svg>';
 const PAUSE_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6.5 5.5h3.5v13H6.5zM14 5.5h3.5v13H14z"/></svg>';
@@ -4432,6 +5013,7 @@ function ensureProvHistory(){
   return provHistoryPromise;
 }
 function buildTimeline(){
+  if (replayActive) return;
   const range = document.getElementById("play-range");
   const bar = document.getElementById("playbar");
   if (mode !== "current"){ // timeline is the current-outage chronology only
@@ -4476,7 +5058,8 @@ function buildTimeline(){
       timeline.push({ t: upd, c: null, kind: "prov-restored", label: o.region });
   }
   timeline.sort((a,b)=>a.t-b.t);
-  bar.hidden = timeline.length < 2;
+  const hasActiveCity = activeCityCases().length > 0;
+  bar.hidden = (isCompact() && archiveOpen) || timeline.length < 2 || (!hasActiveCity && !chronoActive && !pendingShareT);
   range.max = Math.max(0, timeline.length-1);
   // Refresh/history arrival must not teleport the playhead: live stays at the
   // end, chronological stays at the same moment in time.
@@ -4522,16 +5105,17 @@ let _ticksSig = "";
 function renderPlayTicks(){
   const box = document.getElementById("play-ticks");
   if (!box) return;
-  const t0 = timeline.length ? timeline[0].t : 0;
-  const t1 = timeline.length ? timeline[timeline.length - 1].t : 0;
-  const sig = timeline.map(ev => ev.t + ":" + ev.kind).join("|");
+  const src = replayActive ? replayTimeline : timeline;
+  const t0 = src.length ? src[0].t : 0;
+  const t1 = src.length ? src[src.length - 1].t : 0;
+  const sig = (replayActive ? "R|" : "L|") + src.map(ev => ev.t + ":" + ev.kind).join("|");
   if (sig === _ticksSig) return;
   _ticksSig = sig;
   box.innerHTML = "";
-  if (timeline.length < 2) return;
+  if (src.length < 2) return;
   const bins = new Array(TICK_BINS).fill(null);
   const span = Math.max(1, t1 - t0);
-  for (const ev of timeline){
+  for (const ev of src){
     const k = Math.min(TICK_BINS - 1, Math.max(0, Math.floor((ev.t - t0) / span * TICK_BINS)));
     const b = bins[k] || (bins[k] = { n: 0, kinds: {} });
     b.n++; b.kinds[ev.kind] = (b.kinds[ev.kind] || 0) + 1;
@@ -4541,7 +5125,8 @@ function renderPlayTicks(){
     for (const k in kinds) if (kinds[k] > n){ n = kinds[k]; best = k; }
     return best === "restored" ? "#4ade80"
       : best === "prov-restored" ? "#2dd4bf"
-      : best === "change" ? "#fbbf24" : "#f87171";
+      : best === "report" ? "#c084fc"
+      : best === "change" || best === "prov" ? "#fbbf24" : "#f87171";
   };
   const max = Math.max(1, ...bins.map(b => (b ? b.n : 0)));
   const frag = document.createDocumentFragment();
@@ -4734,6 +5319,7 @@ function enterChrono(){
   const was = chronoActive;
   chronoActive = true;
   document.body.classList.add("scrubbing");
+  syncSpeedBtn();
   if (was) return; // onScrub's rAF renders once per frame; don't double-render per input event
   shrinkDrawerForCentering();
   load(); // drawer gains restored cards so every event can scroll
@@ -4749,6 +5335,7 @@ function enterChrono(){
 function exitChrono(reload = true){
   const was = chronoActive;
   chronoActive = false;
+  if (!replayActive){ playSpeed = 1; syncSpeedBtn(); }
   if (was) scheduleSyncUrl(); // back to live: ?t= leaves the URL
   if (was) updateHeaderCounts();
   lastChronoSerial = null;
@@ -4760,6 +5347,7 @@ function exitChrono(reload = true){
   if (provinceData && provinceLoadedMode === mode && !map.hasLayer(provinceLayer)) provinceLayer.addTo(map);
   syncReportVisibility();
   if (was && checkedPoint) showVerdict(checkedPoint.lat, checkedPoint.lng, checkedLabel || null);
+  if (was && !replayActive) buildTimeline();
 }
 // Drawer follows the playhead: smooth-scroll the list (never the page) to
 // the card for the event at the playhead, unless the user just scrolled
@@ -4835,8 +5423,31 @@ function playTime(ts){
 function updatePlayLabel(){
   const range = document.getElementById("play-range");
   const i = +range.value;
-  const ev = timeline[i];
   const lbl = document.getElementById("play-label");
+  if (replayActive){
+    const ev = replayTimeline[i];
+    const tot = ev ? replayTotalsAt(ev.t) : null;
+    if (ev && tot){
+      const sumTxt = tot.homes > 0
+        ? tot.homes.toLocaleString() + " out · " + tot.out + " city"
+        : tot.prov > 0 ? "0 city · " + tot.prov + " SK" : "All clear";
+      lbl.textContent = playTime(ev.t) + " · " + sumTxt;
+    } else {
+      lbl.textContent = ev ? playTime(ev.t) : "";
+    }
+    range.style.setProperty("--pct", (+range.max ? (+range.value / +range.max * 100) : 100) + "%");
+    range.setAttribute("aria-valuetext", lbl.textContent || "Storm replay");
+    document.getElementById("play-prev").disabled = i <= 0;
+    document.getElementById("play-next").disabled = i >= +range.max;
+    if (ev){
+      updateHeaderCounts();
+      renderReplay(ev.t);
+      updateReplayBanner(ev.t);
+      tickUpdated();
+    }
+    return;
+  }
+  const ev = timeline[i];
   if (!chronoActive){
     lbl.textContent = timeline.length
       ? playTime(timeline[0].t) + " – now" : "";
@@ -4844,7 +5455,7 @@ function updatePlayLabel(){
     lbl.textContent = playTime(ev.t) +
       (ev.kind === "prov-restored" ? " · SaskPower restored"
        : ev.kind === "restored" ? " · restored"
-       : " · " + (ev.count ?? ev.c.curCust).toLocaleString() + " homes here");
+       : " · " + (ev.count ?? ev.c.curCust).toLocaleString() + " out");
   } else lbl.textContent = "";
   range.style.setProperty("--pct", (+range.max ? (+range.value / +range.max * 100) : 100) + "%");
   range.setAttribute("aria-valuetext", lbl.textContent || "Live");
@@ -4868,7 +5479,7 @@ function updatePlayLabel(){
 let scrubRaf = 0;
 const onScrub = () => {
   pendingShareT = null; // the user's hand beats the shared moment
-  enterChrono();
+  if (!replayActive) enterChrono();
   if (scrubRaf) return;
   scrubRaf = requestAnimationFrame(() => { scrubRaf = 0; updatePlayLabel(); });
 };
@@ -4904,15 +5515,41 @@ document.getElementById("list").addEventListener("scroll", () => {
   });
 }, { passive:true });
 function stopPlayback(){
-  if (playTimer){ clearInterval(playTimer); playTimer = null;
-    const b = document.getElementById("play-btn");
-    b.innerHTML = PLAY_SVG; b.setAttribute("aria-label", "Play timeline"); }
+  if (playTimer){ clearInterval(playTimer); playTimer = null; }
+  const b = document.getElementById("play-btn");
+  if (b){ b.innerHTML = PLAY_SVG; b.setAttribute("aria-label", "Play timeline"); }
 }
+let playSpeed = 1;
+const speedBtn = document.getElementById("play-speed");
+function syncSpeedBtn(){
+  if (!speedBtn) return;
+  speedBtn.hidden = !(replayActive || chronoActive);
+  speedBtn.textContent = playSpeed + "×";
+  speedBtn.setAttribute("aria-label", "Playback speed " + playSpeed + "x");
+}
+function startPlaybackTimer(){
+  const range = document.getElementById("play-range");
+  if (playTimer){ clearInterval(playTimer); playTimer = null; }
+  const b = document.getElementById("play-btn");
+  if (b){ b.innerHTML = PAUSE_SVG; b.setAttribute("aria-label", "Pause timeline"); }
+  const ms = Math.max(180, Math.round((replayActive ? 1000 : 1400) / playSpeed));
+  playTimer = setInterval(() => {
+    if (+range.value >= +range.max){ stopPlayback(); return; }
+    range.value = +range.value + 1; updatePlayLabel();
+    if (+range.value >= +range.max) stopPlayback(); // park on final change; Live exits
+  }, ms);
+}
+if (speedBtn) speedBtn.onclick = () => {
+  playSpeed = playSpeed === 1 ? 2 : playSpeed === 2 ? 4 : 1;
+  syncSpeedBtn();
+  if (playTimer) startPlaybackTimer();
+};
 function stepTimeline(delta){
   pendingShareT = null;
   stopPlayback();
   const range = document.getElementById("play-range");
   range.value = Math.max(0, Math.min(+range.max, +range.value + delta));
+  if (replayActive){ updatePlayLabel(); return; }
   enterChrono(); updatePlayLabel(); syncUrl();
 }
 document.getElementById("play-prev").onclick = () => stepTimeline(-1);
@@ -4920,23 +5557,19 @@ document.getElementById("play-next").onclick = () => stepTimeline(1);
 document.getElementById("play-live").onclick = () => {
   pendingShareT = null;
   stopPlayback();
+  if (replayActive){ exitReplay(); return; }
   const range = document.getElementById("play-range");
   range.value = range.max;
   exitChrono(); updatePlayLabel(); syncUrl();
 };
-document.getElementById("play-btn").onclick = (e) => {
+document.getElementById("play-btn").onclick = () => {
   pendingShareT = null;
-  if (playTimer){ stopPlayback(); syncUrl(); return; }
+  if (playTimer){ stopPlayback(); if (!replayActive) syncUrl(); return; }
   const range = document.getElementById("play-range");
   if (+range.value >= +range.max) range.value = 0;
-  enterChrono(); updatePlayLabel();
-  e.currentTarget.innerHTML = PAUSE_SVG;
-  e.currentTarget.setAttribute("aria-label", "Pause timeline");
-  playTimer = setInterval(() => {
-    if (+range.value >= +range.max){ stopPlayback(); return; }
-    range.value = +range.value + 1; updatePlayLabel();
-    if (+range.value >= +range.max) stopPlayback(); // park on final change; Live exits
-  }, 1400);
+  if (!replayActive) enterChrono();
+  updatePlayLabel();
+  startPlaybackTimer();
 };
 const _clockFmt = new Intl.DateTimeFormat("en-CA",
   { timeZone:"America/Regina", hour:"numeric", minute:"2-digit" });
@@ -4945,13 +5578,16 @@ function clockOnly(ts){
     .replace(/\\s*a\\.m\\./i, "a").replace(/\\s+/g, "");
 }
 function tickUpdated(){
-  if (!window._fetchedAt) return;
+  if (!window._fetchedAt && !replayActive) return;
   const el = document.getElementById("updated");
   if (!el) return;
   let t;
   // Scrubbed: the freshness clock becomes the playhead clock. A stale
   // "2m ago" next to a rewound map reads as a live feed.
-  if (chronoActive){
+  if (replayActive){
+    const ev = replayTimeline[+document.getElementById("play-range").value];
+    t = ev ? clockOnly(ev.t) : "";
+  } else if (chronoActive){
     const ev = timeline[+document.getElementById("play-range").value];
     t = ev ? clockOnly(ev.t) : "";
   } else {
@@ -4964,6 +5600,7 @@ setInterval(() => { if (!document.hidden) tickUpdated(); }, 1000);
 load();
 loadReports();
 loadProvince().catch(()=>{});
+ensureHistAugment();
 scheduleSyncUrl(); // strip junk params; held while a shared ?t= is pending
 // Preload timeline history so the slider range is real from the start —
 // otherwise it loads as a fake 0..20 and first Prev teleports mid-timeline.
@@ -5104,17 +5741,109 @@ document.getElementById("addr-locate").onclick = () => {
   }, { enableHighAccuracy:false, timeout:8000, maximumAge:60000 });
 };
 let _lpTimer = null, _lpStart = null;
-map.getContainer().addEventListener("touchstart", (e) => {
-  if (e.touches.length !== 1) return;
-  const t = e.touches[0]; _lpStart = { x:t.clientX, y:t.clientY };
+const _dtdIgnoreSel = ".leaflet-control-zoom, .leaflet-popup, .map-chips, #legend-panel, #playbar, #sheet, [data-archive-panel], [data-replay-banner], #reset-toast";
+const _dtd = { tap1: null, lastTapEnd: null, active: null, suppressDblUntil: 0, suppressLp: false };
+function _dtdFinish(cancelled){
+  const act = _dtd.active;
+  if (!act) return;
+  _dtd.active = null;
+  _dtd.suppressLp = false;
+  map.options.zoomSnap = act.origSnap;
+  if (act.dragWasEnabled && !map.dragging.enabled()) map.dragging.enable();
+  if (act.engaged && !cancelled){
+    _dtd.suppressDblUntil = Date.now() + 450;
+    userCamera = true;
+    scheduleSyncUrl();
+  }
+}
+const _mapEl = map.getContainer();
+_mapEl.addEventListener("dblclick", (e) => {
+  if (Date.now() < _dtd.suppressDblUntil){ e.preventDefault(); e.stopPropagation(); }
+}, { capture: true });
+_mapEl.addEventListener("touchstart", (e) => {
+  if (e.touches.length !== 1){
+    clearTimeout(_lpTimer);
+    _dtd.tap1 = null;
+    if (_dtd.active) _dtdFinish(true);
+    return;
+  }
+  if (e.target && e.target.closest(_dtdIgnoreSel)){
+    _dtd.tap1 = null;
+    return;
+  }
+  const t = e.touches[0], now = Date.now();
+  const prev = _dtd.lastTapEnd;
+  if (prev && (now - prev.t) <= 360 && Math.hypot(t.clientX - prev.x, t.clientY - prev.y) <= 48){
+    clearTimeout(_lpTimer);
+    _dtd.lastTapEnd = null;
+    _dtd.tap1 = null;
+    _dtd.suppressLp = true;
+    const r = _mapEl.getBoundingClientRect();
+    _dtd.active = {
+      startY: t.clientY,
+      startZoom: map.getZoom(),
+      anchorLatLng: map.containerPointToLatLng([t.clientX - r.left, t.clientY - r.top]),
+      origSnap: map.options.zoomSnap,
+      dragWasEnabled: map.dragging.enabled(),
+      engaged: false,
+    };
+    return;
+  }
+  _dtd.suppressLp = false;
+  _dtd.tap1 = { t: now, x: t.clientX, y: t.clientY, moved: false };
+  _lpStart = { x: t.clientX, y: t.clientY };
   clearTimeout(_lpTimer);
   _lpTimer = setTimeout(() => {
-    const r = map.getContainer().getBoundingClientRect();
+    if (_dtd.active || _dtd.suppressLp) return;
+    const r = _mapEl.getBoundingClientRect();
     map.fire("contextmenu", { latlng: map.containerPointToLatLng([t.clientX - r.left, t.clientY - r.top]) });
   }, 550);
-}, { passive:true });
-for (const evn of ["touchmove","touchend","touchcancel"])
-  map.getContainer().addEventListener(evn, () => clearTimeout(_lpTimer), { passive:true });
+}, { capture: true, passive: true });
+_mapEl.addEventListener("touchmove", (e) => {
+  if (e.touches.length !== 1){
+    clearTimeout(_lpTimer);
+    if (_dtd.active) _dtdFinish(true);
+    return;
+  }
+  const t = e.touches[0];
+  if (_lpStart && Math.hypot(t.clientX - _lpStart.x, t.clientY - _lpStart.y) > 8) clearTimeout(_lpTimer);
+  if (_dtd.tap1 && Math.hypot(t.clientX - _dtd.tap1.x, t.clientY - _dtd.tap1.y) > 10) _dtd.tap1.moved = true;
+  const act = _dtd.active;
+  if (!act) return;
+  clearTimeout(_lpTimer);
+  const dy = t.clientY - act.startY;
+  if (!act.engaged && Math.abs(dy) >= 7){
+    act.engaged = true;
+    if (map.dragging.enabled()) map.dragging.disable();
+    map.options.zoomSnap = 0;
+    clearAddressForNavigation();
+  }
+  if (act.engaged){
+    if (e.cancelable) e.preventDefault();
+    e.stopPropagation();
+    const targetZ = Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), act.startZoom + dy / 100));
+    map.setZoomAround(act.anchorLatLng, targetZ, { animate: false });
+  }
+}, { capture: true, passive: false });
+_mapEl.addEventListener("touchend", (e) => {
+  clearTimeout(_lpTimer);
+  if (_dtd.active){
+    const wasEngaged = _dtd.active.engaged;
+    if (wasEngaged){ if (e.cancelable) e.preventDefault(); e.stopPropagation(); }
+    _dtdFinish(false);
+    return;
+  }
+  if (_dtd.tap1 && !_dtd.tap1.moved && e.touches.length === 0 && (Date.now() - _dtd.tap1.t) <= 320){
+    const ct = e.changedTouches && e.changedTouches[0];
+    _dtd.lastTapEnd = { t: Date.now(), x: ct ? ct.clientX : _dtd.tap1.x, y: ct ? ct.clientY : _dtd.tap1.y };
+  }
+  _dtd.tap1 = null;
+}, { capture: true, passive: false });
+_mapEl.addEventListener("touchcancel", () => {
+  clearTimeout(_lpTimer);
+  _dtd.tap1 = null;
+  if (_dtd.active) _dtdFinish(true);
+}, { capture: true, passive: true });
 map.on("contextmenu", async (e) => {
   const { lat, lng } = e.latlng;
   window._locateSeq = (window._locateSeq || 0) + 1; checkedAccuracy = null;
@@ -5161,7 +5890,7 @@ document.querySelector("header").addEventListener("touchend", (e) => {
   if (dy > 90){
     suppressLogoClick = true;
     setTimeout(() => suppressLogoClick = false, 400);
-    load(); loadReports(); loadProvince().catch(()=>{});
+    load(); loadReports(); loadProvince().catch(()=>{}); ensureHistAugment(true);
     showToast("↻ Refreshed");
   }
 });
@@ -5185,7 +5914,7 @@ window.addEventListener("offline", () => showToast("⚠️ You're offline — sh
 window.addEventListener("online", () => { showToast("Back online — refreshing"); load(); });
 window.addEventListener("orientationchange", () => setTimeout(() => map.invalidateSize(), 300));
 let autoTick = 0;
-function autoRefresh(){ if (document.hidden) return; load(); if (++autoTick % 5 === 0) loadProvince().catch(()=>{}); }
+function autoRefresh(){ if (document.hidden || replayActive) return; load(); if (++autoTick % 5 === 0) loadProvince().catch(()=>{}); }
 let autoTimer = null;
 function scheduleAuto(){
   clearTimeout(autoTimer);
@@ -5201,8 +5930,774 @@ document.getElementById("auto").onclick = (e) => {
   clearTimeout(autoTimer);
   if (on){ load(); loadProvince().catch(()=>{}); scheduleAuto(); }
 };
-setInterval(() => { if (!document.hidden && mode === "current" && !chronoActive && document.getElementById("auto").getAttribute("aria-pressed") === "true") loadReports(); }, 60000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && document.getElementById("auto").getAttribute("aria-pressed") === "true"){ load(); loadReports(); } });
+setInterval(() => { if (!document.hidden && mode === "current" && !chronoActive && !replayActive && document.getElementById("auto").getAttribute("aria-pressed") === "true") loadReports(); }, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !replayActive && document.getElementById("auto").getAttribute("aria-pressed") === "true"){ load(); loadReports(); } });
+
+/* ===================================================================
+   ARCHIVE EXPLORER, VULNERABILITY HOTSPOTS & STORM TIME-LAPSE REPLAY
+   =================================================================== */
+let archiveTab = "storms";
+let archiveDays = "all";
+let hotspotSource = "all";
+let archiveLoading = false;
+
+function fmtDurMin(m){
+  if (m === null || m === undefined || !Number.isFinite(+m)) return "—";
+  const mins = Math.max(0, Math.round(+m));
+  if (mins < 60) return mins + "m";
+  const h = Math.floor(mins / 60), rem = mins % 60;
+  return rem ? h + "h " + rem + "m" : h + "h";
+}
+function fmtShortDate(ts){
+  if (!ts) return "—";
+  return new Date(ts).toLocaleDateString("en-CA", { timeZone: "America/Regina", month: "short", day: "numeric" });
+}
+function fmtSpan(startTs, endTs){
+  if (!startTs) return "—";
+  const tz = "America/Regina";
+  const sd = new Date(startTs).toLocaleDateString("en-CA", { timeZone: tz, month: "short", day: "numeric" });
+  const ed = endTs ? new Date(endTs).toLocaleDateString("en-CA", { timeZone: tz, month: "short", day: "numeric" }) : "";
+  const st = clockOnly(startTs);
+  if (!endTs) return sd + " " + st;
+  const et = clockOnly(endTs);
+  return sd === ed ? (sd + " " + st + "–" + et) : (sd + " " + st + " – " + ed + " " + et);
+}
+function fmtFeederShort(raw){
+  const s = String(raw || "").trim();
+  const m = s.match(/^(?:Cowley|Cow|EdAve|NCentral|NC|PHill|PleasantHill|Sutherland)[_-]*(.+)$/i);
+  const tail = m ? m[1] : s;
+  return tail.replace(/_/g, " ").replace(/(\\d+)(kV)/gi, "$1 $2");
+}
+function areaName(raw, lat, lng){
+  const key = Number.isFinite(lat) && Number.isFinite(lng) ? lat.toFixed(3) + "," + lng.toFixed(3) : "";
+  if (key && areaCache[key]) return areaCache[key];
+  const s = String(raw || "");
+  if (s.startsWith("Cowley") || s.startsWith("Cow_")) return "Cowley / North Industrial";
+  if (s.startsWith("EdAve")) return "Edmonton Ave / Caswell";
+  if (s.startsWith("NCentral") || s.startsWith("NC_")) return "North Central / City Park";
+  if (s.startsWith("PHill")) return "Pleasant Hill / West";
+  if (s.startsWith("Sutherland")) return "Sutherland";
+  if (s.startsWith("PleasantHill")) return "Pleasant Hill";
+  return s.replace(/_/g, " ");
+}
+function enrichHotspotAreas(cityAreas){
+  const todo = (cityAreas || []).filter(a => Number.isFinite(a.lat) && Number.isFinite(a.lng) && !(areaKey(a) in areaCache));
+  if (!todo.length) return;
+  (async () => {
+    for (const a of todo){
+      try {
+        const r = await fetch("/outages/geocode?area=1&lat=" + a.lat + "&lng=" + a.lng);
+        if (r.ok){
+          const d = await r.json();
+          const ad = (d && d.address) || {};
+          const resolved = (ad.neighbourhood || ad.suburb || ad.city_district || ad.town || ad.village || "").replace(/Husdson/g, "Hudson");
+          areaCache[areaKey(a)] = resolved;
+          try { localStorage.setItem("areaNames", JSON.stringify(areaCache)); } catch {}
+          if (resolved && archiveOpen && archiveTab === "hotspots"){
+            const el = document.querySelector('[data-hotspot-focus="' + CSS.escape("city:" + a.area) + '"] .ah-hood');
+            if (el) el.textContent = resolved;
+          }
+        }
+      } catch {}
+    }
+  })();
+}
+function setArchiveOpen(open){
+  archiveOpen = !!open;
+  document.body.classList.toggle("archive-open", archiveOpen);
+  const panel = document.getElementById("archive-panel");
+  if (panel) panel.hidden = !archiveOpen;
+  const toggle = document.querySelector("[data-archive-toggle]");
+  if (toggle) toggle.setAttribute("aria-expanded", String(archiveOpen));
+  const railLbl = document.querySelector(".rail-label");
+  if (railLbl) railLbl.textContent = archiveOpen ? "Archive" : "Outages";
+  if (archiveOpen && legendPanel.classList.contains("open")) setLegendOpen(false);
+  if (!archiveOpen && !replayActive && isCompact()) setDrawer(drawerState, null, false);
+  refreshSheetSummary();
+  positionPlaybar();
+  if (!archiveOpen && !replayActive) buildTimeline();
+  if (!isCompact()) setTimeout(() => map.invalidateSize({ pan: false }), 30);
+  if (archiveOpen) ensureArchiveData();
+}
+async function ensureArchiveData(){
+  archiveLoading = true;
+  renderArchiveBody();
+  try {
+    const tasks = [];
+    if (!archiveSummaryCache.has(archiveDays)){
+      tasks.push(fetch("/outages/archive/summary?days=" + encodeURIComponent(archiveDays))
+        .then(r => r.ok ? r.json() : null)
+        .then(d => { if (d) archiveSummaryCache.set(archiveDays, d); }));
+    }
+    const hKey = archiveDays + ":" + hotspotSource;
+    if (!archiveHotspotCache.has(hKey)){
+      tasks.push(fetch("/outages/archive/hotspots?days=" + encodeURIComponent(archiveDays) + "&source=" + encodeURIComponent(hotspotSource))
+        .then(r => r.ok ? r.json() : null)
+        .then(d => { if (d) archiveHotspotCache.set(hKey, d); }));
+    }
+    await Promise.all(tasks);
+  } catch {}
+  archiveLoading = false;
+  renderArchiveBody();
+}
+function renderArchiveTabs(){
+  document.querySelectorAll("[data-archive-tab]").forEach(b => {
+    const on = b.dataset.archiveTab === archiveTab;
+    b.setAttribute("aria-pressed", String(on));
+    b.setAttribute("aria-selected", String(on));
+  });
+}
+function renderArchiveBody(){
+  renderArchiveTabs();
+  document.querySelectorAll("[data-arch-days]").forEach(b => {
+    b.setAttribute("aria-pressed", String(b.dataset.archDays === archiveDays));
+  });
+  const body = document.getElementById("arch-body");
+  if (!body) return;
+  const sum = archiveSummaryCache.get(archiveDays);
+  const hot = archiveHotspotCache.get(archiveDays + ":" + hotspotSource);
+  const srcPills = archiveTab === "hotspots"
+    ? [["all", "All"], ["city", "SL&amp;P"], ["saskpower", "SaskPower"]].map(([val, lbl]) =>
+        '<button type="button" class="arch-pill" data-arch-src="' + val + '" aria-pressed="' + String(hotspotSource === val) + '">' + lbl + "</button>"
+      ).join("")
+    : "";
+  const covRange = sum && sum.archiveSince && sum.archiveUntil
+    ? fmtShortDate(sum.archiveSince) + " – " + fmtShortDate(sum.archiveUntil)
+    : (archiveDays === "all" ? "full archive" : "last " + archiveDays + "d");
+  const filterRow = (srcPills
+    ? '<div class="arch-filters"><div class="arch-pills" role="group" aria-label="Utility filter">' + srcPills + '</div><div class="arch-cov">Unplanned · <b>' + esc(covRange) + "</b></div></div>"
+    : '<div class="arch-cov">Unplanned · <b>' + esc(covRange) + "</b> · split at &gt;1h clear</div>");
+
+  if (archiveLoading && ((archiveTab === "storms" && !sum) || (archiveTab === "hotspots" && !hot))){
+    body.innerHTML = filterRow + '<div class="arch-empty">Loading historical archive…</div>';
+    wireArchiveBodyHandlers();
+    return;
+  }
+
+  if (archiveTab === "storms"){
+    if (!sum || sum.available === false){
+      body.innerHTML = filterRow + '<div class="arch-empty">Permanent outage archive is not available on this environment yet.</div>';
+      wireArchiveBodyHandlers();
+      return;
+    }
+    const t = sum.totals || {};
+    const cityMed = fmtDurMin(t.cityMedianRestoreMin);
+    const cityP90 = fmtDurMin(t.cityP90RestoreMin);
+    const spMed = fmtDurMin(t.saskPowerMedianDurationMin);
+    const spP90 = fmtDurMin(t.saskPowerP90DurationMin);
+    const spCad = t.saskPowerAvgUpdateIntervalMin != null ? ("alerts ~" + Math.round(t.saskPowerAvgUpdateIntervalMin) + "m in storms") : "2–3h updates";
+    const kpiHtml = '<div class="arch-kpis">' +
+      '<div class="arch-kpi"><div class="arch-kpi-h"><i class="c-f87171" aria-hidden="true"></i>Saskatoon L&amp;P</div>' +
+        '<div class="arch-kpi-v">' + esc(cityMed) + ' <span class="arch-kpi-u">typical</span></div>' +
+        '<div class="arch-kpi-s"><span class="nw">9 in 10 &le; ' + esc(cityP90) + '</span> · <span class="nw">' + (t.cityCases || 0).toLocaleString() + ' outages</span> · <span class="nw">' + (t.cityPeakCustomers || 0).toLocaleString() + " peak</span></div></div>" +
+      '<div class="arch-kpi"><div class="arch-kpi-h"><i class="c-fbbf24" aria-hidden="true"></i>SaskPower</div>' +
+        '<div class="arch-kpi-v">' + esc(spMed) + ' <span class="arch-kpi-u">typical</span></div>' +
+        '<div class="arch-kpi-s"><span class="nw">9 in 10 &le; ' + esc(spP90) + '</span> · <span class="nw">' + esc(spCad) + "</span></div></div>" +
+      '</div><div class="arch-trust">City = 1-min street feed · SaskPower = 2–3h areas, no home counts.</div>';
+
+    const causes = sum.topCauses || [];
+    const maxCauseCases = Math.max(1, ...causes.map(c => c.cases || 0));
+    const causesHtml = causes.length
+      ? '<div class="arch-causes"><div class="arch-sec">Top causes · ' + (t.communityReports || 0).toLocaleString() + " neighbour reports archived</div>" +
+        '<div class="cause-list">' + causes.slice(0, 4).map(c => {
+          const pct = Math.max(10, Math.round(((c.cases || 0) / maxCauseCases) * 100));
+          return '<div class="cause-row"><div class="cause-top"><b>' + esc(c.cause) + "</b><span>" +
+            (c.cases || 0) + ((c.cases || 0) === 1 ? " outage · " : " outages · ") + (c.totalCustomers || 0).toLocaleString() + " homes · typical " +
+            esc(fmtDurMin(c.medianDurationMin)) + '</span></div><div class="cause-bar"><div class="cause-fill" data-pct="' + pct + '"></div></div></div>';
+        }).join("") + "</div></div>"
+      : "";
+
+    const storms = sum.storms || [];
+    const evTotal = t.segmentedEvents != null ? t.segmentedEvents : storms.length;
+    const stormsHtml = storms.length
+      ? '<div class="arch-sec">Outages &amp; storms (' + evTotal + ')</div><div class="arch-list">' +
+        storms.map((s, idx) => {
+          const isSingle = s.eventType === "outage" || ((s.cityCases || 0) <= 1 && (s.saskPowerIncidents || 0) <= 1);
+          const sev = isSingle ? "sev-single" : s.severity === "major" ? "sev-major" : s.severity === "moderate" ? "sev-moderate" : "sev-minor";
+          const badge = isSingle ? "Single outage" : (s.severity ? s.severity + " storm" : "storm");
+          const durStr = s.durationHours != null ? fmtDurMin(Math.round(s.durationHours * 60)) : "—";
+          const metaLine = isSingle
+            ? ((s.cityCases || 0) > 0
+                ? "<b>" + (s.cityTotalAffected || 0).toLocaleString() + "</b> Saskatoon homes" +
+                  ((s.saskPowerRegions || 0) > 0 ? " · <b>" + s.saskPowerRegions + "</b> SK region" : "") +
+                  " · <b>" + esc(durStr) + "</b>"
+                : "<b>" + (s.saskPowerRegions || 1) + "</b> SK region · <b>" + esc(durStr) + "</b>")
+            : "<b>" + (s.cityTotalAffected || 0).toLocaleString() + "</b> city homes (peak <b>" + (s.cityPeakCustomers || 0).toLocaleString() + "</b>) · <b>" +
+              (s.saskPowerRegions || 0) + "</b> SK regions · <b>" + esc(durStr) + "</b>";
+          return '<button type="button" class="arch-storm" data-storm-load="' + esc(s.id) + '" data-storm-idx="' + idx + '">' +
+            '<span class="as-top"><span class="as-title">' + esc(s.title) + '</span><span class="as-sev ' + sev + '">' + esc(badge) + "</span></span>" +
+            '<span class="as-meta">' + metaLine + "</span>" +
+            '<span class="as-cta"><span>' + esc(fmtSpan(s.startTs, s.endTs)) + "</span><span>▶ Replay</span></span>" +
+            "</button>";
+        }).join("") + "</div>"
+      : '<div class="arch-empty">No outages or storms in this time window. Try "All".</div>';
+
+    body.innerHTML = filterRow + kpiHtml + stormsHtml + causesHtml;
+    body.querySelectorAll(".cause-fill[data-pct]").forEach(el => { el.style.width = el.dataset.pct + "%"; });
+  } else {
+    if (!hot || hot.available === false){
+      body.innerHTML = filterRow + '<div class="arch-empty">Hotspot analytics are not available on this environment yet.</div>';
+      wireArchiveBodyHandlers();
+      return;
+    }
+    const cityAreas = hot.cityAreas || [];
+    const spRegions = hot.saskPowerRegions || [];
+    const sections = [];
+    if (cityAreas.length){
+      sections.push('<div class="arch-sec">Saskatoon L&amp;P — Repeat feeders &amp; areas</div><div class="arch-list">' +
+        cityAreas.map((a, idx) => {
+          const hood = areaName(a.area, a.lat, a.lng);
+          const fShort = fmtFeederShort(a.area);
+          const showCode = hood !== a.area ? ' <span class="ah-code" title="' + esc(a.area) + '">· ' + esc(fShort) + "</span>" : "";
+          const avgSrc = a.avgRestoreMin != null ? a.avgRestoreMin : a.medianRestoreMin;
+          const cnt = a.outages || 0;
+          return '<button type="button" class="arch-hot" data-hotspot-focus="city:' + esc(a.area) + '" data-hot-kind="city" data-hot-idx="' + idx + '">' +
+            '<span class="ah-top"><span class="ah-name"><span class="ah-hood">' + esc(hood) + "</span>" + showCode + '</span><span class="ah-rank">#' + (idx + 1) + "</span></span>" +
+            '<span class="ah-meta"><b>' + cnt + (cnt === 1 ? "</b> outage · <b>" : "</b> outages · <b>") + (a.totalCustomersAffected || 0).toLocaleString() + "</b> homes" +
+              (a.lastOutageTs ? " · Last " + esc(fmtShortDate(a.lastOutageTs)) : "") + "</span>" +
+            '<span class="ah-meta">Avg <b>~' + esc(fmtDurMin(avgSrc)) + "</b> (typical " + esc(fmtDurMin(a.medianRestoreMin)) + " · 9 in 10 &le; " + esc(fmtDurMin(a.p90RestoreMin)) + ")" +
+              (a.topCause ? " · " + esc(a.topCause) : "") + "</span>" +
+            "</button>";
+        }).join("") + "</div>");
+    }
+    if (spRegions.length){
+      sections.push('<div class="arch-sec">SaskPower — Repeat regions &amp; update cadence</div><div class="arch-list">' +
+        spRegions.map((r, idx) => {
+          const cad = r.avgUpdateIntervalMin != null ? ("~" + Math.round(r.avgUpdateIntervalMin) + "m alerts") : "2–3h alerts";
+          const avgSrc = r.avgDurationMin != null ? r.avgDurationMin : r.medianDurationMin;
+          const cnt = r.incidents || 0;
+          return '<button type="button" class="arch-hot" data-hotspot-focus="sp:' + esc(r.region) + '" data-hot-kind="sp" data-hot-idx="' + idx + '">' +
+            '<span class="ah-top"><span class="ah-name">' + esc(r.region) + '</span><span class="ah-rank">#' + (idx + 1) + "</span></span>" +
+            '<span class="ah-meta"><b>' + cnt + (cnt === 1 ? "</b> incident · <b>" : "</b> incidents · <b>") + (r.totalOutageHours || 0) + "h</b> total dark" +
+              (r.lastIncidentTs ? " · Last " + esc(fmtShortDate(r.lastIncidentTs)) : "") + "</span>" +
+            '<span class="ah-meta">Avg <b>~' + esc(fmtDurMin(avgSrc)) + "</b> (9 in 10 &le; " + esc(fmtDurMin(r.p90DurationMin)) + ") · " + esc(cad) + "</span>" +
+            "</button>";
+        }).join("") + "</div>");
+    }
+    body.innerHTML = filterRow + (sections.length ? sections.join("") : '<div class="arch-empty">No vulnerable areas recorded for this filter.</div>');
+    enrichHotspotAreas(cityAreas);
+  }
+  wireArchiveBodyHandlers();
+}
+function wireArchiveBodyHandlers(){
+  document.querySelectorAll("[data-arch-src]").forEach(b => b.onclick = () => {
+    hotspotSource = b.dataset.archSrc;
+    ensureArchiveData();
+  });
+  document.querySelectorAll("[data-storm-load]").forEach(b => b.onclick = () => {
+    const sum = archiveSummaryCache.get(archiveDays);
+    const s = sum && sum.storms && sum.storms[+b.dataset.stormIdx];
+    if (s) loadStormReplay(s);
+  });
+  document.querySelectorAll("[data-hotspot-focus]").forEach(b => b.onclick = () => {
+    focusHotspot(b.dataset.hotKind, +b.dataset.hotIdx, b);
+  });
+}
+
+function focusHotspot(kind, idx, btnEl){
+  const hot = archiveHotspotCache.get(archiveDays + ":" + hotspotSource);
+  if (!hot) return;
+  const item = kind === "city" ? (hot.cityAreas || [])[idx] : (hot.saskPowerRegions || [])[idx];
+  if (!item) return;
+  document.querySelectorAll(".arch-hot.active").forEach(el => el.classList.remove("active"));
+  if (btnEl) btnEl.classList.add("active");
+  hotspotLayer.clearLayers();
+  const geom = item.geomHash && hot.geometries ? hot.geometries[item.geomHash] : null;
+  let targetLayer = null;
+  const boundsPts = [];
+  const popup = kind === "city"
+    ? "<b>" + esc(areaName(item.area, item.lat, item.lng)) + '</b> <span class="pp-note">· ' + esc(fmtFeederShort(item.area)) + "</span><br><b>" +
+      (item.outages || 0) + "</b> unplanned outages · <b>" + (item.totalCustomersAffected || 0).toLocaleString() + "</b> homes" +
+      (item.lastOutageTs ? " · Last " + esc(fmtShortDate(item.lastOutageTs)) : "") +
+      "<br>Avg restore: <b>~" + esc(fmtDurMin(item.avgRestoreMin != null ? item.avgRestoreMin : item.medianRestoreMin)) +
+      "</b> (typical " + esc(fmtDurMin(item.medianRestoreMin)) + ")<br>9 in 10 &le; <b>" + esc(fmtDurMin(item.p90RestoreMin)) + "</b>" +
+      (item.topCause ? "<br>Top cause: " + esc(item.topCause) : "")
+    : "<b>" + esc(item.region) + "</b><br><b>" + (item.incidents || 0) + "</b> unplanned incidents · <b>" + (item.totalOutageHours || 0) +
+      "h</b> total dark" + (item.lastIncidentTs ? " · Last " + esc(fmtShortDate(item.lastIncidentTs)) : "") +
+      "<br>Avg duration: <b>~" + esc(fmtDurMin(item.avgDurationMin != null ? item.avgDurationMin : item.medianDurationMin)) +
+      "</b> · 9 in 10 &le; <b>" + esc(fmtDurMin(item.p90DurationMin)) + "</b><br>Updates: <b>" +
+      (item.avgUpdatesPerIncident || 0) + "/inc</b> · ~" +
+      esc(item.avgUpdateIntervalMin != null ? Math.round(item.avgUpdateIntervalMin) + "m" : "—") + " apart";
+
+  if (geom && Array.isArray(geom.polygons) && geom.polygons.length){
+    for (const ring of geom.polygons){
+      if (!ring || ring.length < 3) continue;
+      const poly = L.polygon(ring, {
+        renderer: _svgRenderer, color: "#f5b544", weight: 3.5, fillColor: "#f5b544", fillOpacity: 0.28, opacity: 0.98
+      }).bindPopup(popup, POPUP_OPTS).addTo(hotspotLayer);
+      if (!targetLayer) targetLayer = poly;
+      boundsPts.push(...ring);
+    }
+  } else if (Number.isFinite(item.lat) && Number.isFinite(item.lng)){
+    targetLayer = L.circleMarker([item.lat, item.lng], {
+      renderer: _svgRenderer, radius: 11, color: "#f5b544", weight: 3, fillColor: "#f5b544", fillOpacity: 0.45
+    }).bindPopup(popup, POPUP_OPTS).addTo(hotspotLayer);
+    boundsPts.push([item.lat, item.lng]);
+  }
+  if (!hotspotLayer.getLayers().length) return;
+  if (!map.hasLayer(hotspotLayer)) hotspotLayer.addTo(map);
+  if (isCompact() || isRail()){
+    setArchiveOpen(false);
+    shrinkDrawerForCentering();
+  }
+  if (Array.isArray(item.bbox) && item.bbox.length === 4){
+    fitCamera(L.latLngBounds([[item.bbox[0], item.bbox[1]], [item.bbox[2], item.bbox[3]]]).pad(0.25), { maxZoom: kind === "city" ? 15 : 10 });
+  } else if (boundsPts.length >= 2){
+    fitCamera(L.latLngBounds(boundsPts).pad(0.25), { maxZoom: kind === "city" ? 15 : 10 });
+  } else if (Number.isFinite(item.lat) && Number.isFinite(item.lng)){
+    centerPoint(item.lat, item.lng, 14);
+  }
+  if (targetLayer) openPopupWhenSettled(() => targetLayer.openPopup());
+}
+
+function replayCaseStateAt(c, t){
+  if (t < c.outTs) return null;
+  const evs = c.events || [];
+  let ev = null;
+  for (const e of evs){ if (e.ts <= t) ev = e; else break; }
+  let curCust = ev ? ev.curCust : (c.restoredAt && t >= c.restoredAt ? 0 : (c.peakCust || 0));
+  let status = ev ? ev.status : (curCust === 0 ? "restored" : "unplanned");
+  if (c.restoredAt && t >= c.restoredAt && (!ev || ev.ts <= c.restoredAt)){
+    curCust = 0; status = "restored";
+  }
+  const gh = (ev && ev.geomHash) || c.geomHash || "";
+  return {
+    curCust, status, geomHash: gh,
+    cause: (ev && ev.cause) || c.cause || "",
+    message: (ev && ev.message) || "",
+    restoreTime: (ev && ev.restoreTime) || "",
+  };
+}
+function replayProvStateAt(inc, t){
+  if (t < inc.startedAt) return null;
+  const evs = inc.events || [];
+  let ev = null, lastGh = inc.geomHash || "";
+  for (const e of evs){
+    if (e.ts <= t){
+      ev = e;
+      if (e.geomHash) lastGh = e.geomHash;
+    } else break;
+  }
+  if (!ev){
+    const restored = !!(inc.endedAt && t >= inc.endedAt);
+    return { restored, text: "", updated: playTime(inc.startedAt), geomHash: lastGh };
+  }
+  return {
+    restored: !!(ev.restored || !ev.present),
+    text: ev.text || "",
+    updated: ev.updated || playTime(ev.ts),
+    geomHash: ev.geomHash || lastGh,
+  };
+}
+function replayTotalsAt(t){
+  if (!replayData) return { out: 0, homes: 0, affected: 0, prov: 0, reports: 0 };
+  let out = 0, homesOut = 0, affected = 0, prov = 0, reps = 0;
+  for (const c of replayData.cityCases || []){
+    const st = replayCaseStateAt(c, t);
+    if (!st) continue;
+    affected += c.peakCust || 0;
+    if (st.curCust > 0){ out++; homesOut += st.curCust; }
+  }
+  for (const s of replayData.saskPowerIncidents || []){
+    const st = replayProvStateAt(s, t);
+    if (st && !st.restored) prov++;
+  }
+  for (const r of replayData.reports || []){
+    if (r.ts <= t) reps++;
+  }
+  return { out, homes: homesOut, affected, prov, reports: reps };
+}
+function buildReplayTimeline(data){
+  const stops = new Map();
+  const pushStop = (t, kind, label) => {
+    if (!Number.isFinite(t)) return;
+    const key = Math.round(t / 1000);
+    if (!stops.has(key)) stops.set(key, { t, kind, label });
+    else if (kind === "out" || kind === "change") stops.set(key, { t, kind, label });
+  };
+  for (const r of data.reports || []){
+    pushStop(r.ts, "report", r.kind === "back" ? "Neighbour power back report" : "Early neighbour report");
+  }
+  for (const c of data.cityCases || []){
+    pushStop(c.outTs, "out", areaName(c.desc, c.lat, c.lng) + " out");
+    for (const ev of c.events || []){
+      const k = ev.curCust === 0 ? "restored" : ev.ts === c.outTs ? "out" : "change";
+      pushStop(ev.ts, k, areaName(c.desc, c.lat, c.lng) + (k === "restored" ? " restored" : k === "out" ? " out" : " update"));
+    }
+    if (c.restoredAt) pushStop(c.restoredAt, "restored", areaName(c.desc, c.lat, c.lng) + " restored");
+  }
+  for (const s of data.saskPowerIncidents || []){
+    pushStop(s.startedAt, "prov", s.region);
+    for (const ev of s.events || []){
+      pushStop(ev.ts, ev.restored || !ev.present ? "prov-restored" : "prov", s.region);
+    }
+  }
+  let arr = [...stops.values()].sort((a, b) => a.t - b.t);
+  if (arr.length < 2){
+    const from = data.from || Date.now() - 3600000, to = data.to || Date.now();
+    arr = [{ t: from, kind: "out", label: "Storm start" }, { t: to, kind: "restored", label: "Storm end" }];
+  }
+  if (arr.length > 100){
+    const slim = [arr[0]];
+    const step = (arr.length - 1) / 98;
+    for (let i = 1; i < 99; i++) slim.push(arr[Math.round(i * step)]);
+    slim.push(arr[arr.length - 1]);
+    arr = slim;
+  }
+  return arr;
+}
+function updateReplayBanner(t){
+  const banner = document.querySelector("[data-replay-banner]");
+  if (!banner) return;
+  const titleEl = document.getElementById("rb-title");
+  const metaEl = document.getElementById("rb-meta");
+  const tot = replayTotalsAt(t);
+  const startT = replayStorm?.startTs || replayData?.from || t;
+  const elMin = Math.max(0, Math.round((t - startT) / 60000));
+  const elTxt = elMin >= 60 ? (" · +" + Math.floor(elMin / 60) + "h")
+    : elMin >= 15 ? (" · +" + elMin + "m") : "";
+  if (titleEl) titleEl.textContent = replayStorm ? replayStorm.title : "Historical storm replay";
+  if (metaEl) metaEl.textContent = playTime(t) + elTxt + " · " + tot.out + " city (" + tot.homes.toLocaleString() + ") · " +
+    tot.prov + " SK" + (tot.reports ? " · " + tot.reports + (tot.reports === 1 ? " report" : " reports") : "");
+}
+function buildReplayDrawerCards(){
+  const list = document.getElementById("list");
+  if (!list || !replayData) return;
+  list.innerHTML = "";
+  const cities = replayData.cityCases || [];
+  const provs = replayData.saskPowerIncidents || [];
+  if (!cities.length && !provs.length){
+    list.innerHTML = '<div class="empty">No historical outage events in this window.</div>';
+    return;
+  }
+  if (cities.length){
+    const gh = document.createElement("div");
+    gh.className = "group"; gh.dataset.g = "rcity";
+    gh.innerHTML = '<span class="gdot c-f87171"></span><span>Saskatoon Light &amp; Power</span><span class="gn">' + cities.length + " cases</span>";
+    list.appendChild(gh);
+    for (const c of cities){
+      const card = document.createElement("article");
+      card.className = "card replay-city-card";
+      card.dataset.rserial = c.serial;
+      card.tabIndex = 0; card.setAttribute("role", "button");
+      card.onclick = () => {
+        shrinkDrawerForCentering();
+        const ev = replayTimeline[+document.getElementById("play-range").value];
+        const st = replayCaseStateAt(c, ev ? ev.t : replayData.to);
+        const gh = (st && st.geomHash) || c.geomHash;
+        const g = gh && replayData.geometries ? replayData.geometries[gh] : null;
+        if (g && g.polygons && g.polygons.length){
+          fitCamera(L.latLngBounds(g.polygons.flat()).pad(0.25), { maxZoom: 15 });
+          const hit = chronoCache.get("rcase:" + c.serial + ":" + gh + ":0");
+          if (hit) openPopupWhenSettled(() => hit.layer.openPopup());
+        } else if (Number.isFinite(c.lat) && Number.isFinite(c.lng)){
+          centerPoint(c.lat, c.lng, 14);
+        }
+      };
+      card.onkeydown = (e) => { if (e.key === "Enter" || e.key === " "){ e.preventDefault(); card.onclick(); } };
+      list.appendChild(card);
+    }
+  }
+  if (provs.length){
+    const gh = document.createElement("div");
+    gh.className = "group"; gh.dataset.g = "rprov";
+    gh.innerHTML = '<span class="gdot c-f87171"></span><span>SaskPower</span><span class="gn">' + provs.length + " incidents</span>";
+    list.appendChild(gh);
+    for (const s of provs){
+      const card = document.createElement("article");
+      card.className = "card province-card replay-prov-card";
+      card.dataset.rid = String(s.id);
+      card.tabIndex = 0; card.setAttribute("role", "button");
+      card.onclick = () => {
+        shrinkDrawerForCentering();
+        const ev = replayTimeline[+document.getElementById("play-range").value];
+        const st = replayProvStateAt(s, ev ? ev.t : replayData.to);
+        const gh = (st && st.geomHash) || s.geomHash;
+        const g = gh && replayData.geometries ? replayData.geometries[gh] : null;
+        if (g && g.polygons && g.polygons.length){
+          fitCamera(L.latLngBounds(g.polygons.flat()).pad(0.15), { maxZoom: 10 });
+          const hit = chronoCache.get("rprov:" + s.id + ":" + gh + ":0");
+          if (hit) openPopupWhenSettled(() => hit.layer.openPopup());
+        }
+      };
+      card.onkeydown = (e) => { if (e.key === "Enter" || e.key === " "){ e.preventDefault(); card.onclick(); } };
+      list.appendChild(card);
+    }
+  }
+}
+function refreshReplayCards(t){
+  if (!replayActive || !replayData) return;
+  const list = document.getElementById("list");
+  if (!list) return;
+  const provGroup = list.querySelector('.group[data-g="rprov"]');
+  const cityBySer = new Map((replayData.cityCases || []).map(c => [c.serial, c]));
+  let cityActive = 0;
+  const cityRanked = [];
+  list.querySelectorAll(".replay-city-card").forEach(card => {
+    const c = cityBySer.get(card.dataset.rserial);
+    if (!c) return;
+    const st = replayCaseStateAt(c, t);
+    const hood = areaName(c.desc, c.lat, c.lng);
+    let color, headline, meta, opacity, rank;
+    if (!st){
+      color = "#fbbf24"; opacity = "0.45"; rank = 2;
+      headline = "Not out yet · " + hood;
+      meta = "Starts <b>" + playTime(c.outTs) + "</b> · peak " + homes(c.peakCust || 0);
+    } else if (st.curCust > 0){
+      cityActive++;
+      color = "#f87171"; opacity = ""; rank = 0;
+      headline = homes(st.curCust) + " without power";
+      meta = "<b>" + esc(hood) + "</b> · since " + playTime(c.outTs) +
+        (c.peakCust > st.curCust ? " · of " + c.peakCust.toLocaleString() : "") +
+        (st.cause ? " · " + esc(st.cause) : "") +
+        (st.message ? "<br>" + esc(st.message) : "");
+    } else {
+      color = "#4ade80"; opacity = "0.55"; rank = 1;
+      headline = "Power restored · " + hood;
+      meta = "Was out " + playTime(c.outTs) + (c.durationMin != null ? " · " + fmtDurMin(c.durationMin) : "");
+    }
+    const html = '<h2><span class="dot c-' + color.slice(1) + '"></span>' + esc(headline) + '</h2><div class="meta">' + meta + "</div>";
+    if (card._repHtml !== html){ card._repHtml = html; card.innerHTML = html; }
+    card.style.borderLeftColor = color;
+    card.style.opacity = opacity;
+    cityRanked.push({ card, rank, count: st ? st.curCust : 0, start: c.outTs });
+  });
+  cityRanked.sort((a, b) => a.rank - b.rank || b.count - a.count || a.start - b.start);
+  cityRanked.forEach(({ card }) => list.insertBefore(card, provGroup || null));
+  const cgn = list.querySelector('.group[data-g="rcity"] .gn');
+  if (cgn) cgn.textContent = cityActive + " out then";
+
+  const provById = new Map((replayData.saskPowerIncidents || []).map(s => [String(s.id), s]));
+  let provActive = 0;
+  list.querySelectorAll(".replay-prov-card").forEach(card => {
+    const s = provById.get(card.dataset.rid);
+    if (!s) return;
+    const st = replayProvStateAt(s, t);
+    let color, headline, meta, opacity;
+    if (!st){
+      color = "#fbbf24"; opacity = "0.45";
+      headline = "Not out yet · " + s.region;
+      meta = "Starts <b>" + playTime(s.startedAt) + "</b>";
+    } else if (st.restored){
+      color = "#4ade80"; opacity = "0.55";
+      headline = "Power restored · " + s.region;
+      meta = "Duration " + fmtDurMin(s.durationMin) + " · " + s.updateCount + " updates";
+    } else {
+      provActive++;
+      color = "#f87171"; opacity = "";
+      headline = "SaskPower · " + s.region;
+      meta = (st.text ? esc(fmtNums(st.text)) + "<br>" : "") + "<i>Updated " + esc(st.updated) + " · " + s.updateCount + " updates</i>";
+    }
+    const html = '<h2><span class="dot c-' + color.slice(1) + '"></span>' + esc(headline) + '</h2><div class="meta">' + meta + "</div>";
+    if (card._repHtml !== html){ card._repHtml = html; card.innerHTML = html; }
+    card.style.borderLeftColor = color;
+    card.style.opacity = opacity;
+  });
+  const pgn = list.querySelector('.group[data-g="rprov"] .gn');
+  if (pgn) pgn.textContent = provActive + " out then";
+}
+function renderReplay(t){
+  if (!replayActive || !replayData) return;
+  refreshReplayCards(t);
+  const geoms = replayData.geometries || {};
+  const want = new Map();
+  const add = (key, make, style, popup) => want.set(key, { make, style, popup, sig: JSON.stringify(style) + "|" + popup });
+
+  for (const s of replayData.saskPowerIncidents || []){
+    const st = replayProvStateAt(s, t);
+    if (!st) continue;
+    const g = st.geomHash ? geoms[st.geomHash] : null;
+    if (!g || !g.polygons) continue;
+    const restored = st.restored;
+    const popup = "<b>" + esc(s.region) + "</b><br>" +
+      (restored ? "Power restored" : esc(fmtNums(st.text || "SaskPower outage active"))) +
+      "<br><i>SaskPower · " + esc(st.updated) + " (" + s.updateCount + " updates)</i>";
+    g.polygons.forEach((poly, i) => {
+      if (!poly || poly.length < 3) return;
+      add("rprov:" + s.id + ":" + st.geomHash + ":" + i,
+        () => L.polygon(poly, { pane: "provincePane", renderer: _svgRenderer }),
+        { color: restored ? "#4ade80" : "#fca5a5", weight: restored ? 1.5 : 2, dashArray: "5 4",
+          opacity: restored ? .65 : .9, fillColor: restored ? "#4ade80" : "#f87171", fillOpacity: restored ? .10 : .12 },
+        popup);
+    });
+  }
+
+  for (const c of replayData.cityCases || []){
+    const st = replayCaseStateAt(c, t);
+    if (!st) continue;
+    const out = st.curCust > 0;
+    const col = c.planned ? "#fbbf24" : out ? "#f87171" : "#4ade80";
+    const hood = areaName(c.desc, c.lat, c.lng);
+    const popup = "<b>" + (out ? homes(st.curCust) + " without power" : "Power restored") + "</b><br>" +
+      esc(hood) + " · " + playTime(t) +
+      (c.peakCust > st.curCust ? "<br>Peak " + homes(c.peakCust) : "") +
+      (c.durationMin != null ? "<br>Total outage: " + esc(fmtDurMin(c.durationMin)) : "") +
+      (st.cause ? "<br>Cause: " + esc(st.cause) : "") +
+      (st.message ? "<br>" + esc(st.message) : "");
+    const g = st.geomHash ? geoms[st.geomHash] : null;
+    if (g && Array.isArray(g.polygons) && g.polygons.length){
+      g.polygons.forEach((poly, i) => {
+        if (!poly || poly.length < 3) return;
+        add("rcase:" + c.serial + ":" + st.geomHash + ":" + i,
+          () => L.polygon(poly, { renderer: _svgRenderer }),
+          { color: col, weight: out ? 2.5 : 1.5, fillColor: col, fillOpacity: out ? .34 : .14, opacity: out ? .95 : .65 },
+          popup);
+      });
+    } else if (Number.isFinite(c.lat) && Number.isFinite(c.lng)){
+      add("rcase:" + c.serial + ":dot",
+        () => L.circleMarker([c.lat, c.lng], { renderer: _svgRenderer, radius: 9 }),
+        { color: col, weight: 2, fillColor: col, fillOpacity: .5 },
+        popup);
+    }
+  }
+
+  (replayData.reports || []).forEach((r, ri) => {
+    if (r.ts > t) return;
+    const ageMin = Math.max(0, Math.round((t - r.ts) / 60000));
+    const col = r.kind === "back" ? "#4ade80" : r.kind === "light" ? "#fbbf24" : "#c084fc";
+    const lbl = r.kind === "back" ? "Power back" : r.kind === "light" ? "Traffic light out" : "Power out";
+    let early = "";
+    if (r.kind === "out"){
+      for (const c of replayData.cityCases || []){
+        if (r.ts < c.outTs && Math.hypot(r.lat - (c.lat || 0), r.lng - (c.lng || 0)) < 0.03){
+          early = " · reported " + Math.round((c.outTs - r.ts) / 60000) + "m before official post";
+          break;
+        }
+      }
+    }
+    const popup = "<b>" + lbl + "</b> — neighbour report · " + ageMin + "m ago" + esc(early);
+    add("rrep:" + ri,
+      () => L.circleMarker([r.lat, r.lng], { renderer: _svgRenderer, radius: 7 }),
+      { color: col, weight: 2.5, dashArray: "3 3",
+        fillColor: col, fillOpacity: ageMin <= 30 ? .26 : .14, opacity: Math.max(.5, 1 - ageMin / 1440) },
+      popup);
+  });
+
+  for (const [k, v] of chronoCache) if (!want.has(k)){
+    chronoLayer.removeLayer(v.layer); chronoCache.delete(k);
+  }
+  for (const [k, w] of want){
+    const hit = chronoCache.get(k);
+    if (!hit){
+      const ly = w.make(); ly.setStyle(w.style); ly.bindPopup(w.popup, POPUP_OPTS);
+      ly.addTo(chronoLayer); chronoCache.set(k, { layer: ly, sig: w.sig });
+    } else if (hit.sig !== w.sig){
+      hit.layer.setStyle(w.style); hit.layer.setPopupContent(w.popup); hit.sig = w.sig;
+    }
+  }
+}
+
+async function loadStormReplay(storm){
+  const seq = ++replaySeq;
+  const span = Math.min(14 * 86400000, Math.max(3600000, (storm.endTs || Date.now()) - (storm.startTs || Date.now() - 86400000)));
+  const from = storm.startTs || (Date.now() - span);
+  const to = from + span;
+  let data = null;
+  try {
+    const r = await fetch("/outages/archive/replay?from=" + Math.round(from) + "&to=" + Math.round(to));
+    if (r.ok) data = await r.json();
+  } catch {}
+  if (seq !== replaySeq) return;
+  if (!data || data.available === false){
+    showToast("Storm replay unavailable right now");
+    return;
+  }
+  hideToast();
+  stopPlayback();
+  exitChrono(false);
+  hotspotLayer.clearLayers();
+  if (map.hasLayer(hotspotLayer)) map.removeLayer(hotspotLayer);
+  replayActive = true;
+  replayStorm = storm;
+  replayData = data;
+  replayTimeline = buildReplayTimeline(data);
+  document.body.classList.add("replaying");
+  const banner = document.querySelector("[data-replay-banner]");
+  if (banner) banner.hidden = false;
+  setArchiveOpen(false);
+  shrinkDrawerForCentering();
+  if (map.hasLayer(layer)) map.removeLayer(layer);
+  if (map.hasLayer(provinceLayer)) map.removeLayer(provinceLayer);
+  syncReportVisibility();
+  if (!map.hasLayer(chronoLayer)) chronoLayer.addTo(map);
+  chronoLayer.clearLayers(); chronoCache.clear();
+  buildReplayDrawerCards();
+
+  const range = document.getElementById("play-range");
+  const bar = document.getElementById("playbar");
+  bar.hidden = false;
+  range.min = "0";
+  range.max = String(Math.max(1, replayTimeline.length - 1));
+  const firstOutIdx = Math.max(0, replayTimeline.findIndex(ev => ev.kind === "out" || ev.kind === "prov"));
+  range.value = String(firstOutIdx);
+  syncSpeedBtn();
+  renderPlayTicks();
+  updatePlayLabel();
+  positionPlaybar();
+  scope = "auto";
+  fitScope(scopeTarget(), false);
+}
+
+function exitReplay(reload = true){
+  replaySeq++;
+  if (!replayActive) return;
+  hideToast();
+  stopPlayback();
+  playSpeed = 1;
+  replayActive = false;
+  syncSpeedBtn();
+  replayStorm = null;
+  replayData = null;
+  replayTimeline = [];
+  document.body.classList.remove("replaying");
+  const banner = document.querySelector("[data-replay-banner]");
+  if (banner) banner.hidden = true;
+  chronoLayer.clearLayers(); chronoCache.clear();
+  if (map.hasLayer(chronoLayer)) map.removeLayer(chronoLayer);
+  window._renderSig = "";
+  fittedOnce = false;
+  scope = "auto";
+  if (reload){
+    if (!map.hasLayer(layer)) layer.addTo(map);
+    if (provinceData && provinceLoadedMode === mode && !map.hasLayer(provinceLayer)) provinceLayer.addTo(map);
+    syncReportVisibility();
+    load(); loadProvince().catch(()=>{}); loadReports();
+    if (checkedPoint) showVerdict(checkedPoint.lat, checkedPoint.lng, checkedLabel || null);
+  }
+  updateHeaderCounts();
+  buildTimeline();
+  positionPlaybar();
+}
+
+document.querySelector("[data-archive-toggle]")?.addEventListener("click", () => {
+  setArchiveOpen(!archiveOpen);
+});
+document.getElementById("archive-close")?.addEventListener("click", () => {
+  setArchiveOpen(false);
+  document.querySelector("[data-archive-toggle]")?.focus();
+});
+document.querySelectorAll("[data-archive-tab]").forEach(b => b.addEventListener("click", () => {
+  archiveTab = b.dataset.archiveTab || "storms";
+  renderArchiveBody();
+}));
+document.querySelectorAll("[data-arch-days]").forEach(b => b.addEventListener("click", () => {
+  archiveDays = b.dataset.archDays || "all";
+  ensureArchiveData();
+}));
+document.querySelectorAll("[data-replay-exit]")?.forEach(b => b.addEventListener("click", () => exitReplay(true)));
+handle.addEventListener("click", () => { if (archiveOpen) setArchiveOpen(false); });
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (archiveOpen){
+    setArchiveOpen(false);
+    document.querySelector("[data-archive-toggle]")?.focus();
+  } else if (replayActive && !legendPanel.classList.contains("open") &&
+             !document.querySelector("#feedback-dialog[open]") &&
+             document.getElementById("report-menu")?.hidden !== false){
+    exitReplay(true);
+    document.querySelector("[data-archive-toggle]")?.focus();
+  }
+});
 </script>
 </body>
 </html>`;
