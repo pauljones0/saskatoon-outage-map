@@ -1622,26 +1622,29 @@ const PAGE = `<!doctype html>
   @media (max-width:699.98px){
     header.appbar{
       display:grid;
-      grid-template-columns:auto minmax(0,1fr) auto;
+      grid-template-columns:40px minmax(0,1fr) auto;
       grid-template-rows:auto auto;
       align-items:center;
-      column-gap:4px;
+      column-gap:0;
       padding:2px 0 0;
     }
     .idrow{display:contents}
     #logo-title{
       grid-column:1;grid-row:1;flex:0 0 auto;
-      width:40px;height:40px;min-height:40px;margin-left:4px;
-      justify-content:center;gap:0;
+      width:40px;height:40px;min-height:40px;margin-left:0;padding-left:var(--pad);
+      justify-content:flex-start;gap:0;
     }
     #logo-title .ttl{display:none}
     .logo{width:24px;height:24px}
-    .hact{grid-column:3;grid-row:1;margin-right:4px;gap:6px}
+    .hact{grid-column:3;grid-row:1;margin-right:0;gap:6px}
+    #feedback-btn{justify-content:flex-end;padding-right:0}
+    #auto{justify-content:flex-start;padding-left:8px}
+    #auto::after{right:10px;top:7px}
     .gh-link{display:none}
     .stats{
       grid-column:2;grid-row:1;
       display:grid;grid-template-columns:auto auto auto;justify-content:center;align-items:center;
-      padding:0;
+      padding:0 0 0 18px;
     }
     .stat{padding:0 5px}
     .stat + .stat::before{top:3px;bottom:2px}
@@ -1658,8 +1661,8 @@ const PAGE = `<!doctype html>
     body:has(#addr-result:not([hidden])) .stats{display:none}
     body:has(#addr-result:not([hidden])) .sources{
       grid-column:2;grid-row:1;
-      display:grid;grid-template-columns:auto auto;justify-content:start;align-content:center;
-      gap:2px 8px;padding:0;font-size:9.5px;line-height:12px;
+      display:grid;grid-template-columns:auto auto;justify-content:center;align-content:center;
+      gap:2px 8px;padding:0 0 0 18px;font-size:9.5px;line-height:12px;
     }
     body:has(#addr-result:not([hidden])) .src{white-space:nowrap}
     body:has(#addr-result:not([hidden])) .src.sp{grid-column:1 / -1;grid-row:2}
@@ -1689,9 +1692,8 @@ const PAGE = `<!doctype html>
     .vc-tel{font-size:12px;padding:0 10px}
   }
   @media (max-width:340px){
-    header.appbar{column-gap:2px}
-    #logo-title{margin-left:2px}
-    .hact{margin-right:2px}
+    .stats{padding-left:12px}
+    body:has(#addr-result:not([hidden])) .sources{padding-left:12px}
     .stat{padding:0 3px}
     .stat b{font-size:13.5px;line-height:13px}
     .stat span{font-size:8px;line-height:10px;letter-spacing:-.01em}
@@ -1785,7 +1787,7 @@ const PAGE = `<!doctype html>
   @media (orientation:landscape) and (max-height:520px){
     header.appbar{display:flex;flex-wrap:nowrap;align-items:center;gap:0 10px;padding:0 12px;height:44px}
     .idrow{display:contents}
-    #logo-title{order:1;flex:0 0 auto;width:auto;height:auto;font-size:13.5px;min-height:44px;margin-left:0;justify-content:flex-start;gap:8px}
+    #logo-title{order:1;flex:0 0 auto;width:auto;height:auto;font-size:13.5px;min-height:44px;margin-left:0;padding-left:0;justify-content:flex-start;gap:8px}
     #logo-title .ttl-lg{display:none}
     #logo-title .ttl-sm{display:inline}
     .logo{width:20px;height:20px}
@@ -1802,6 +1804,8 @@ const PAGE = `<!doctype html>
     .sources .src.ts{margin-left:auto}
     .hact{order:4;flex:0 0 auto;margin-left:auto;margin-right:0;gap:6px}
     .hact > *{width:40px;height:40px}
+    #feedback-btn,#auto{justify-content:center;padding:0}
+    #auto::after{right:7px;top:7px}
     .deck{
       display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);
       grid-template-areas:"addr result";align-items:center;
