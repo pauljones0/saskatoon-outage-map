@@ -2,7 +2,8 @@
 // Upstream: POST https://outages.saskatoon.ca/Outages/Home/UpdatePushpin
 //   (no params = current, ?M=s = scheduled, ?M=t = last 24 hours)
 // Returns XML <NewDataSet><OMSCASES>…</OMSCASES></NewDataSet>, no auth.
-// Deploy on any route you like, e.g. example.com/outages*
+// This Worker is routed ONLY on pauljones0.uk/outages* and is not linked
+// from anywhere on the main site.
 
 const UPSTREAM = "https://outages.saskatoon.ca/Outages/Home/UpdatePushpin";
 const MODES = { current: "", scheduled: "?M=s", last24: "?M=t" };
@@ -119,7 +120,7 @@ async function apiInner(mode, env) {
   try {
     res = await fetch(UPSTREAM + (MODES[mode] ?? ""), {
       method: "POST", signal: AbortSignal.timeout(8000),
-      headers: { "Content-Length": "0", "User-Agent": "saskatoon-outage-map (open-source front end)" },
+      headers: { "Content-Length": "0", "User-Agent": "pauljones0.uk/outages (personal map)" },
     });
   } catch { res = null; }
   if (!res || !res.ok) {
@@ -221,7 +222,7 @@ async function parcels(mode, serial) {
   let r;
   try { r = await fetch("https://gisext.saskatoon.ca/arcgisod/rest/services/OD/LandSurface/MapServer/1/query", {
     method: "POST", body, signal: AbortSignal.timeout(10000),
-    headers: { "User-Agent": "Mozilla/5.0 (saskatoon-outage-map)" },
+    headers: { "User-Agent": "Mozilla/5.0 (pauljones0.uk/outages)" },
   }); } catch { r = null; }
   if (!r || !r.ok) return json({ error: "parcel lookup unavailable" }, 502);
   const d = await r.json().catch(() => ({}));
@@ -481,7 +482,7 @@ async function listReports(env) {
   return new Response(rbody, { headers: rheaders });
 }
 async function geocode(url) {
-  const ua = { "User-Agent": "SaskatchewanOutages/1.0 (https://example.com/outages)" };
+  const ua = { "User-Agent": "SaskatchewanOutages/1.0 (https://pauljones0.uk/outages)" };
   const q = (url.searchParams.get("q") || "").trim().replace(/\s+/g, " ").slice(0, 200);
   let upstream;
   if (q) {
@@ -1054,11 +1055,11 @@ const PAGE = `<!doctype html>
 <meta property="og:type" content="website">
 <meta property="og:title" content="Saskatchewan Outages — is your power out?">
 <meta property="og:description" content="Check your address, see who is still out, and report power on or off. Saskatoon and SaskPower outages on one clearer map.">
-<meta property="og:url" content="https://example.com/outages"><meta property="og:image" content="https://example.com/outages/og.jpg?v=3"><meta property="og:image:secure_url" content="https://example.com/outages/og.jpg?v=3"><meta property="og:image:type" content="image/jpeg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="Saskatchewan outage map">
+<meta property="og:url" content="https://pauljones0.uk/outages"><meta property="og:image" content="https://pauljones0.uk/outages/og.jpg?v=3"><meta property="og:image:secure_url" content="https://pauljones0.uk/outages/og.jpg?v=3"><meta property="og:image:type" content="image/jpeg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="Saskatchewan outage map">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Saskatchewan Outages — is your power out?">
 <meta name="twitter:description" content="Check your address, see who is still out, and report power on or off.">
-<meta name="twitter:image" content="https://example.com/outages/og.jpg?v=3"><meta name="twitter:image:alt" content="Saskatchewan outage map">
+<meta name="twitter:image" content="https://pauljones0.uk/outages/og.jpg?v=3"><meta name="twitter:image:alt" content="Saskatchewan outage map">
 <meta name="theme-color" content="#0d1117">
 <meta name="cf-loc" content="__CF_LOC__">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 48 48%27%3E%3Crect width=%2748%27 height=%2748%27 rx=%2710%27 fill=%27%2314532d%27/%3E%3Cpath d=%27M6 34 Q24 20 42 34%27 stroke=%27%23fbbf24%27 stroke-width=%273%27 fill=%27none%27/%3E%3Cpath d=%27M24 6 l3 7 h-6 z%27 fill=%27%23fde68a%27/%3E%3C/svg%3E">
